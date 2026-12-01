@@ -1,9 +1,9 @@
 Attribute VB_Name = "X5Report"
 '==============================================================================
 '  X5 Dialog: сборщик отчёта на модели куба
-'  Версия 0.5, месячный куб. Листы: Master (оглавление), 001 (обзор категорий),
+'  Версия 0.7, месячный куб. Листы: Master (оглавление), 001 (обзор категорий),
 '  002 (сети и регионы), 003 (сегменты: вид упаковки, внешние параметры, вес),
-'  004 (резюме), «Глоссарий» и «Проверка».
+'  004 (производители), 005 (резюме), «Глоссарий» и «Проверка».
 '
 '  Как запустить
 '    1. Откройте файл куба (X5_Cube_monthly.xlsx) и книгу со сборщиком.
@@ -29,13 +29,14 @@ Private Const SH_MASTER As String = "Master"
 Private Const SH_CAT As String = "001"
 Private Const SH_GEO As String = "002"
 Private Const SH_SEG As String = "003"
-Private Const SH_SUM As String = "004"
+Private Const SH_MFR As String = "004"
+Private Const SH_SUM As String = "005"
 Private Const SH_GLOS As String = "Глоссарий"
 Private Const SH_CHK As String = "Проверка"
 Private Const MARK As String = "x5report"                        ' метка листов сборщика
 Private Const CACHES As String = "srPeriod srWindow srCompare srUnit srNet srFO srRegion srCat"
 Private Const NAME_PFX As String = "отч_"                         ' имена служебных ячеек отчёта
-Private Const N_CHECKS As Long = 10
+Private Const N_CHECKS As Long = 11
 Private Const N_CAT_ROWS As Long = 20                            ' строк категорий в таблице листа 001
 Private Const OLD_PSEG As String = "Ценовой_сегмент"             ' таблица версии 0.3, сборщик её удаляет
 ' Факторы по месяцам на листе 001 всегда MAT к YA: окно и сравнение заданы членами куба, а не срезами
@@ -50,6 +51,8 @@ Private Const GEO_REG_TOP As Long = 71
 Private Const N_NET_ROWS As Long = 5
 Private Const N_FO_ROWS As Long = 10
 Private Const N_REG_ROWS As Long = 90
+Private Const MFR_TOP As Long = 46              ' лист 004: таблица производителей (заголовок)
+Private Const N_MFR_ROWS As Long = 150
 ' Лист 002, скрытые столбцы. Сводные начинаются в строке 6, расчёты по их строкам идут до HLP_LAST
 Private Const GC_NET As Long = 27               ' AA:AF сводная по сетям
 Private Const GC_FO As Long = 34                ' AH:AM сводная по ФО
@@ -85,6 +88,7 @@ Private Const XL_BOTTOM As Long = -4107        ' xlBottom и xlLegendPositionBott
 Private Const XL_TICK_LOW As Long = -4134      ' xlTickLabelPositionLow
 Private Const XL_LABEL_OUT As Long = 2         ' xlLabelPositionOutsideEnd
 Private Const XL_LABEL_ABOVE As Long = 0       ' xlLabelPositionAbove
+Private Const XL_LABEL_RIGHT As Long = -4152   ' xlLabelPositionRight
 Private Const XL_MARKER_CIRCLE As Long = 8     ' xlMarkerStyleCircle
 Private Const XL_SHEET_HIDDEN As Long = 0      ' xlSheetHidden
 Private Const XL_SHEET_VISIBLE As Long = -1    ' xlSheetVisible
@@ -130,7 +134,7 @@ Private C_INK As Long, C_INK2 As Long, C_MUTED As Long, C_GRID As Long, C_TILE A
 Private C_S2 As Long, C_S3 As Long, C_S4 As Long, C_RED As Long
 Private F_T_PP As String, F_T_PP2 As String, F_T_PP2_GOOD As String, F_PP2_GOOD As String, F_CH_PP2 As String
 Private PACK_COLORS As Variant
-Private C_HEAT_NEG As Long, C_HEAT_POS As Long, C_HEAT_SHARE As Long, C_HEAT_POT As Long
+Private C_HEAT_NEG As Long, C_HEAT_POS As Long, C_HEAT_SHARE As Long
 
 '==============================================================================
 '  Макросы для запуска
@@ -157,6 +161,7 @@ Public Sub СобратьОтчёт()
     stepName = "лист «" & SH_CAT & "»": BuildCategories
     stepName = "лист «" & SH_GEO & "»": BuildGeo
     stepName = "лист «" & SH_SEG & "»": BuildSegments
+    stepName = "лист «" & SH_MFR & "»": BuildMakers
     stepName = "лист «" & SH_SUM & "»": BuildSummary
     stepName = "лист «" & SH_GLOS & "»": BuildGlossary
     stepName = "лист «" & SH_CHK & "»": BuildChecks
@@ -315,7 +320,7 @@ Private Sub InitConsts()
     C_S2 = RGB(235, 104, 52): C_S3 = RGB(27, 175, 122): C_S4 = RGB(237, 161, 0)
     C_RED = RGB(192, 0, 0)        ' полоса оглавления в формате компании
     C_HEAT_NEG = RGB(244, 199, 195): C_HEAT_POS = RGB(198, 228, 198)
-    C_HEAT_SHARE = RGB(180, 208, 242): C_HEAT_POT = RGB(250, 214, 165)
+    C_HEAT_SHARE = RGB(180, 208, 242)
     PACK_COLORS = Array(C_ACCENT, C_S2, C_S3, C_S4)   ' 4 крупнейших вида упаковки на листе 003
 End Sub
 
@@ -1364,7 +1369,7 @@ Private Sub BuildCatTable(ByVal ws As Object)
 End Sub
 
 '==============================================================================
-'  Лист 004: резюме, последний лист отчёта
+'  Резюме: последний лист отчёта
 '==============================================================================
 
 Private Sub BuildSummary()
@@ -1457,7 +1462,7 @@ End Sub
 '==============================================================================
 '  Лист 002: сети и регионы
 '  Таблицы стоят на скрытых сводных: одна выборка из модели на таблицу. Формулы берут
-'  из сводной строки по убыванию продаж и считают доли, вклады и потенциал от итога рынка.
+'  из сводной строки по убыванию продаж и считают доли и вклады от итога рынка.
 '==============================================================================
 
 Private Sub BuildGeo()
@@ -1544,13 +1549,14 @@ Private Function SpecGeo() As Collection
         "Срезы «ФО» и «Регион» оставляют выбранное. Вклад в долю Маревен: на сколько п.п. строка изменила долю Маревен в итоге."
     GeoTableSpec sp, GEO_REG_TOP, N_REG_ROWS, GC_REG, GC_RANK + 4, "Регион", _
         "=""Регионы: тепловая таблица, продажи в ""&отч_ед_подп", _
-        "Зелёный: рост, красный: падение, синий: доля Маревен, оранжевый: потенциал (продажи Маревен, если её доля дотянется до итога)."
+        "Зелёный: рост, красный: падение, синий: доля Маревен."
 
     lab = ColL(GC_REG): s1 = ColL(GC_REG + 1): s0 = ColL(GC_REG + 2): m1 = ColL(GC_REG + 3): m0 = ColL(GC_REG + 4)
     t1 = "$" & ColL(GC_TOT) & "$3": t0 = "$" & ColL(GC_TOT + 1) & "$3"
     ex = "AND($" & lab & "6<>"""",COUNT($" & s1 & "6:$" & m0 & "6)>0,"
-    GeoChartSpec sp, GC_CH1, "=IF(" & ex & t0 & ">0),(N($" & s1 & "6)-N($" & s0 & "6))/" & t0 & "*100,"""")"
-    GeoChartSpec sp, GC_CH2, "=IF(" & ex & t1 & ">0," & t0 & ">0),(N($" & m1 & "6)/" & t1 & "-N($" & m0 & "6)/" & t0 & ")*100,"""")"
+    GeoChartSpec sp, GC_CH1, "=IF(" & ex & t0 & ">0),(N($" & s1 & "6)-N($" & s0 & "6))/" & t0 & "*100,"""")", GC_REG, False
+    GeoChartSpec sp, GC_CH2, "=IF(" & ex & t1 & ">0," & t0 & ">0),(N($" & m1 & "6)/" & t1 & "-N($" & m0 & "6)/" & t0 & _
+                             ")*100,"""")", GC_REG, False
     Set SpecGeo = sp
 End Function
 
@@ -1581,7 +1587,6 @@ Private Sub GeoTableSpec(ByVal sp As Collection, ByVal top As Long, ByVal n As L
     SpecAdd sp, "H" & hr, "Изм. доли Маревен, п.п."
     SpecAdd sp, "I" & hr, "Вклад в долю Маревен, п.п."
     SpecAdd sp, "J" & hr, "Индекс цены Маревен"
-    SpecAdd sp, "K" & hr, "=""Потенциал Маревен, ""&отч_ед_подп"
 
     ' позиция k-й строки в сводной и её значения (скрытые столбцы)
     SpecAdd sp, ColL(GC_ROW) & a & ":" & ColL(GC_ROW) & z, "=IFERROR(MATCH(ROW()-" & t & "," & AbsCol(rc + 1) & ",0),"""")"
@@ -1603,8 +1608,6 @@ Private Sub GeoTableSpec(ByVal sp As Collection, ByVal top As Long, ByVal n As L
     SpecAdd sp, "I" & rg & "I" & z, "=IF(OR(" & B & "=""""," & T1 & "<=0," & T0 & "<=0),"""",(" & m1 & "/" & T1 & "-" & _
                                     m0 & "/" & T0 & ")*100)"
     SpecAdd sp, "J" & rg & "J" & z, "=IF(" & B & "="""",""""," & ix & ")"
-    SpecAdd sp, "K" & rg & "K" & z, "=IF(OR(" & B & "=""""," & T1 & "<=0),"""",IF(ISNUMBER($G" & a & "),MAX(0," & TM1 & "/" & _
-                                    T1 & "-$G" & a & ")*" & s1 & "/отч_масштаб,0))"
     ' итог: выбранный рынок целиком
     SpecAdd sp, "B" & t, "Итого"
     SpecAdd sp, "C" & t, "=" & T1 & "/отч_масштаб"
@@ -1615,12 +1618,13 @@ Private Sub GeoTableSpec(ByVal sp As Collection, ByVal top As Long, ByVal n As L
     SpecAdd sp, "H" & t, "=IF(AND(" & T1 & ">0," & T0 & ">0),(" & TM1 & "/" & T1 & "-" & TM0 & "/" & T0 & ")*100,"""")"
     SpecAdd sp, "I" & t, "=H" & t
     SpecAdd sp, "J" & t, "=" & TIX
-    SpecAdd sp, "K" & t, "=SUM(K" & a & ":K" & z & ")"
 End Sub
 
-' Источник графика: 5 регионов с наибольшим и 5 с наименьшим значением (bc: значение по строкам сводной
-' регионов, +1 место, +2 отбор, +4 место в графике, +5 регион, +6 значение, +7 рост, +8 падение)
-Private Sub GeoChartSpec(ByVal sp As Collection, ByVal bc As Long, ByVal valF As String)
+' Источник графика: 5 строк сводной с наибольшим и 5 с наименьшим значением (bc: значение по строкам сводной,
+' +1 место, +2 отбор, +4 место в графике, +5 имя, +6 значение, +7 и +8 два ряда графика). nc: столбец имён сводной.
+' byOwn = False: ряды «рост» (>= 0) и «падение» (< 0); True: другие строки и Маревен (выделение на своём месте).
+Private Sub GeoChartSpec(ByVal sp As Collection, ByVal bc As Long, ByVal valF As String, ByVal nc As Long, _
+                         ByVal byOwn As Boolean)
     Dim v As String, rk As String, kp As String, sl As String, nm As String, vl As String, ps As String, ng As String
     v = ColL(bc): rk = ColL(bc + 1): kp = ColL(bc + 2)
     sl = ColL(bc + 4): nm = ColL(bc + 5): vl = ColL(bc + 6): ps = ColL(bc + 7): ng = ColL(bc + 8)
@@ -1631,45 +1635,48 @@ Private Sub GeoChartSpec(ByVal sp As Collection, ByVal bc As Long, ByVal valF As
     SpecAdd sp, kp & "6:" & kp & HLP_LAST, "=IF(" & rk & "6="""","""",IF(OR(" & rk & "6<=5," & rk & "6>$" & v & "$3-5)," & _
                                            rk & "6,""""))"
     SpecAdd sp, sl & "6:" & sl & "15", "=IFERROR(SMALL(" & AbsCol(bc + 2) & ",ROW()-5),"""")"
-    SpecAdd sp, nm & "6:" & nm & "15", "=IF(" & sl & "6="""","""",INDEX(" & AbsCol(GC_REG) & ",MATCH(" & sl & "6," & _
+    SpecAdd sp, nm & "6:" & nm & "15", "=IF(" & sl & "6="""","""",INDEX(" & AbsCol(nc) & ",MATCH(" & sl & "6," & _
                                        AbsCol(bc + 1) & ",0)))"
     SpecAdd sp, vl & "6:" & vl & "15", "=IF(" & sl & "6="""","""",INDEX(" & AbsCol(bc) & ",MATCH(" & sl & "6," & _
                                        AbsCol(bc + 1) & ",0)))"
-    SpecAdd sp, ps & "6:" & ps & "15", "=IF(AND(ISNUMBER(" & vl & "6)," & vl & "6>=0),ROUND(" & vl & "6,4),NA())"
-    SpecAdd sp, ng & "6:" & ng & "15", "=IF(AND(ISNUMBER(" & vl & "6)," & vl & "6<0),ROUND(" & vl & "6,4),NA())"
+    If byOwn Then
+        SpecAdd sp, ps & "6:" & ps & "15", "=IF(AND(ISNUMBER(" & vl & "6)," & nm & "6<>""" & OWN & """),ROUND(" & vl & _
+                                           "6,4),NA())"
+        SpecAdd sp, ng & "6:" & ng & "15", "=IF(AND(ISNUMBER(" & vl & "6)," & nm & "6=""" & OWN & """),ROUND(" & vl & _
+                                           "6,4),NA())"
+    Else
+        SpecAdd sp, ps & "6:" & ps & "15", "=IF(AND(ISNUMBER(" & vl & "6)," & vl & "6>=0),ROUND(" & vl & "6,4),NA())"
+        SpecAdd sp, ng & "6:" & ng & "15", "=IF(AND(ISNUMBER(" & vl & "6)," & vl & "6<0),ROUND(" & vl & "6,4),NA())"
+    End If
 End Sub
 
-' Плитки листа 002: строка, первый столбец, ширина, подпись, значение, формат, строка под значением, формат, кегль
+' Плитки листа 002: строка, первый столбец, ширина, подпись, значение, формат, строка под значением, формат, кегль.
+' По три в ряд: B:D, E:I, J:O.
 Private Function GeoTiles() As Variant
-    Dim out(7) As Variant, a As Long, z As Long, bR As String, hR As String, iR As String, kR As String
+    Dim out(5) As Variant, a As Long, z As Long, bR As String, hR As String, iR As String
     Dim bN As String, hN As String
     a = GEO_REG_TOP + 4: z = GEO_REG_TOP + 3 + N_REG_ROWS
-    bR = "B" & a & ":B" & z: hR = "H" & a & ":H" & z: iR = "I" & a & ":I" & z: kR = "K" & a & ":K" & z
+    bR = "B" & a & ":B" & z: hR = "H" & a & ":H" & z: iR = "I" & a & ":I" & z
     a = GEO_NET_TOP + 4: z = GEO_NET_TOP + 3 + N_NET_ROWS
     bN = "B" & a & ":B" & z: hN = "H" & a & ":H" & z
-    out(0) = Array(19, 2, 2, "=""Продажи категории, ""&отч_ед_подп", _
+    out(0) = Array(19, 2, 3, "=""Продажи категории, ""&отч_ед_подп", _
                    "=IFERROR(" & CVK("Продажи", ALL_SR) & "/отч_масштаб,""-"")", F_SALES, _
                    "=IFERROR(" & CVK("Прирост, %", ALL_SR) & ","""")", F_GROWTH, 18)
-    out(1) = Array(19, 4, 4, "Доля Маревен в категории", _
+    out(1) = Array(19, 5, 5, "Доля Маревен в категории", _
                    "=IFERROR(" & CVK("Доля Маревен в категории", ALL_SR) & ",""-"")", F_PCT, _
                    "=IFERROR(" & CVK("Изм. доли Маревен, п.п.", ALL_SR) & ","""")", F_PP_GOOD, 18)
-    out(2) = Array(19, 8, 4, "=""Потенциал Маревен в регионах, ""&отч_ед_подп", "=SUM(" & kR & ")", F_SALES, _
-                   "если доля в каждом регионе дорастёт до итога", "General", 18)
-    out(3) = Array(19, 12, 4, "Регионы, где доля Маревен выросла", _
+    out(2) = Array(19, 10, 6, "Регионы, где доля Маревен выросла", _
                    "=IF(COUNT(" & hR & ")=0,""-"",COUNTIF(" & hR & ","">0"")&"" из ""&COUNT(" & hR & "))", "General", _
                    "=""по изменению доли к ""&отч_сравн", "General", 18)
-    out(4) = Array(23, 2, 2, "Сеть: лучшая динамика доли Маревен", _
+    out(3) = Array(23, 2, 3, "Сеть: лучшая динамика доли Маревен", _
                    "=IF(COUNT(" & hN & ")=0,""-"",INDEX(" & bN & ",MATCH(MAX(" & hN & ")," & hN & ",0)))", "General", _
                    "=IF(COUNT(" & hN & ")=0,"""",MAX(" & hN & "))", F_PP_GOOD, 13)
-    out(5) = Array(23, 4, 4, "Регион: наибольший вклад в рост доли Маревен", _
+    out(4) = Array(23, 5, 5, "Регион: наибольший вклад в рост доли Маревен", _
                    "=IF(MAX(" & iR & ")>0,INDEX(" & bR & ",MATCH(MAX(" & iR & ")," & iR & ",0)),""нет роста"")", "General", _
                    "=IF(MAX(" & iR & ")>0,MAX(" & iR & "),"""")", F_PP2_GOOD, 13)
-    out(6) = Array(23, 8, 4, "Регион: наибольший вклад в падение доли Маревен", _
+    out(5) = Array(23, 10, 6, "Регион: наибольший вклад в падение доли Маревен", _
                    "=IF(MIN(" & iR & ")<0,INDEX(" & bR & ",MATCH(MIN(" & iR & ")," & iR & ",0)),""нет падения"")", "General", _
                    "=IF(MIN(" & iR & ")<0,MIN(" & iR & "),"""")", F_PP2_GOOD, 13)
-    out(7) = Array(23, 12, 4, "=""Регион: наибольший потенциал Маревен, ""&отч_ед_подп", _
-                   "=IF(MAX(" & kR & ")>0,INDEX(" & bR & ",MATCH(MAX(" & kR & ")," & kR & ",0)),""нет"")", "General", _
-                   "=IF(MAX(" & kR & ")>0,MAX(" & kR & "),"""")", F_SALES, 13)
     GeoTiles = out
 End Function
 
@@ -1686,7 +1693,7 @@ Private Sub GeoTableFormat(ByVal ws As Object, ByVal top As Long, ByVal n As Lon
         .Font.Size = 9
         .Font.Color = C_MUTED
     End With
-    With ws.Range("B" & hr & ":K" & hr)
+    With ws.Range("B" & hr & ":J" & hr)
         .Font.Bold = True
         .Font.Color = C_INK
         .Interior.Color = C_TILE
@@ -1697,25 +1704,24 @@ Private Sub GeoTableFormat(ByVal ws As Object, ByVal top As Long, ByVal n As Lon
     ws.Range("B" & hr).HorizontalAlignment = XL_LEFT
     ws.Range("G" & hr & ":I" & hr).Interior.Color = C_WASH
     ws.Rows(hr).RowHeight = 42
-    With ws.Range("B" & t & ":K" & t)
+    With ws.Range("B" & t & ":J" & t)
         .Font.Bold = True
         .Borders(XL_EDGE_BOTTOM).LineStyle = XL_CONTINUOUS
         .Borders(XL_EDGE_BOTTOM).Color = C_INK2
     End With
     If heat Then
-        fm = Array(F_TSALES, F_CHG, F_PCT, F_T_PP2, F_PCT, F_T_PP, F_T_PP2, F_IDX, F_SALES)
+        fm = Array(F_TSALES, F_CHG, F_PCT, F_T_PP2, F_PCT, F_T_PP, F_T_PP2, F_IDX)
     Else
-        fm = Array(F_TSALES, F_GROWTH, F_PCT, F_T_PP2_GOOD, F_PCT, F_T_PP_GOOD, F_T_PP2_GOOD, F_IDX, F_SALES)
+        fm = Array(F_TSALES, F_GROWTH, F_PCT, F_T_PP2_GOOD, F_PCT, F_T_PP_GOOD, F_T_PP2_GOOD, F_IDX)
     End If
-    For i = 0 To 8
+    For i = 0 To 7
         ws.Range(ws.Cells(t, 3 + i), ws.Cells(z, 3 + i)).NumberFormat = fm(i)
     Next
-    RowLines ws, a, z, 11
+    RowLines ws, a, z, 10
     If heat Then
         HeatScale ws.Range("D" & a & ":D" & z), True, 0
         HeatScale ws.Range("G" & a & ":G" & z), False, C_HEAT_SHARE
         HeatScale ws.Range("H" & a & ":H" & z), True, 0
-        HeatScale ws.Range("K" & a & ":K" & z), False, C_HEAT_POT
     Else
         RowWash ws, a, z, 7, 9
     End If
@@ -1832,19 +1838,7 @@ Private Function SpecSeg() As Collection
     SpecAdd sp, c & "6:" & c & "11", "=IF(ISNUMBER($" & ColL(GC_CH1 + 4) & "6),ROUND($" & ColL(GC_CH1 + 4) & "6,4),NA())"
 
     ' 13 месяцев по последний месяц окна: продажи 4 крупнейших видов и всего рынка, их доли
-    hd = Array("Месяцев назад", "Номер месяца", "ГГГГММ", "Член куба", "Подпись")
-    For i = 0 To 4
-        SpecAdd sp, ColL(SM_COL + i) & "4", CStr(hd(i))
-    Next
-    c = ColL(SM_COL)
-    For i = 0 To 12
-        SpecAdd sp, c & (5 + i), CStr(12 - i)
-    Next
-    SpecAdd sp, ColL(SM_COL + 1) & "5:" & ColL(SM_COL + 1) & "17", "=INT(отч_конец/100)*12+MOD(отч_конец,100)-1-" & c & "5"
-    SpecAdd sp, ColL(SM_COL + 2) & "5:" & ColL(SM_COL + 2) & "17", "=INT(" & ColL(SM_COL + 1) & "5/12)*100+MOD(" & _
-                                                                 ColL(SM_COL + 1) & "5,12)+1"
-    SpecAdd sp, ColL(SM_COL + 3) & "5:" & ColL(SM_COL + 3) & "17", "=""[Календарь].[Период].&[""&" & ColL(SM_COL + 2) & "5&""]"""
-    SpecAdd sp, ColL(SM_COL + 4) & "5:" & ColL(SM_COL + 4) & "17", "=IFERROR(" & FxMonAxis(ColL(SM_COL + 2) & "5") & ","""")"
+    MonthAxisSpec sp
     P = "$" & ColL(SM_COL + 3) & "5"
     For j = 0 To 3
         c = ColL(SM_COL + 5 + j)
@@ -1998,6 +1992,363 @@ End Sub
 
 
 
+
+'==============================================================================
+'  Лист 004: производители
+'  Скрытая сводная по производителям: продажи за окно и сравнение, цена за шт и её изменение, доля промо, SKU.
+'  Места по продажам дают плитки 4 крупнейших, график долей по месяцам (4 крупнейших и Маревен),
+'  график вкладов в прирост и таблицу всех производителей. Маревен выделена на своём месте.
+'==============================================================================
+
+Private Sub BuildMakers()
+    Dim ws As Object, ch As Object, pt As Object, tl As Variant, i As Long, nItems As Long, cats As Object
+    Set ws = NewSheet(SH_MFR)
+    SetGrid ws
+    SheetHeader ws, "Обзор производителей"
+    AddSlicerBand ws, "s5"
+    If Not HasModelColumn("Продукты", COL_PROD) Then
+        ws.Range("B19").Value = "В модели нет видимого столбца «" & COL_PROD & "» в таблице «Продукты», поэтому лист не построен."
+        Warn "Лист «" & SH_MFR & "»: в «Продукты» нет видимого столбца «" & COL_PROD & "», лист не построен"
+        Exit Sub
+    End If
+
+    Set pt = MakerPivot(ws)
+    On Error Resume Next
+    nItems = pt.TableRange1.Rows.Count - 1
+    On Error GoTo 0
+    If nItems > N_MFR_ROWS Then Warn "Лист «" & SH_MFR & "»: производителей " & nItems & ", в таблице первые " & _
+                                     N_MFR_ROWS & " по продажам"
+    PutSpec ws, SpecMfr()
+
+    tl = MfrTiles()
+    For i = 0 To UBound(tl)
+        TileF ws, CLng(tl(i)(0)), CLng(tl(i)(1)), CLng(tl(i)(2)), CStr(tl(i)(3)), CStr(tl(i)(4)), CStr(tl(i)(5)), _
+              CStr(tl(i)(6)), CStr(tl(i)(7)), CLng(tl(i)(8))
+        OwnWash ws, ws.Range(ws.Cells(19, CLng(tl(i)(1))), ws.Cells(21, CLng(tl(i)(1)) + CLng(tl(i)(2)) - 1)), _
+                "=$" & ColL(GC_ROW + 1) & "$" & (6 + i) & "=" & OwnRef()
+    Next
+    ws.Rows("23:25").Hidden = True
+
+    ' доли по месяцам: 4 крупнейших серыми линиями, Маревен синей, прочие пунктиром, имена у последнего месяца
+    ws.Range(ws.Cells(5, SM_COL + 11), ws.Cells(17, SM_COL + 21)).NumberFormat = "0%"
+    Set cats = ws.Range(ws.Cells(5, SM_COL + 4), ws.Cells(17, SM_COL + 4))
+    SectionTitle ws, "B27", "Доли производителей по месяцам"
+    Set ch = NewChart(ws, "B28:G43")
+    For i = 0 To 3
+        AddSeriesRef ch, ws.Cells(6 + i, GC_ROW + 1), ws.Range(ws.Cells(5, SM_COL + 16 + i), ws.Cells(17, SM_COL + 16 + i)), cats
+    Next
+    AddSeriesRef ch, ws.Cells(10, GC_ROW + 1), ws.Range(ws.Cells(5, SM_COL + 20), ws.Cells(17, SM_COL + 20)), cats
+    AddSeriesRef ch, ws.Cells(11, GC_ROW + 1), ws.Range(ws.Cells(5, SM_COL + 21), ws.Cells(17, SM_COL + 21)), cats
+    StyleShareLines ch
+    NoteText ws, "B44", "4 крупнейших производителя по продажам за окно и Маревен, остальные в «Прочие»."
+    NoteText ws, "B45", "Доли по месяцам в выбранной единице."
+
+    SectionTitle ws, "H27", "=""Вклад производителей в прирост категории, п.п.: ""&IF(отч_окно="""",""выбранные месяцы""," & _
+                            "отч_окно)&"" к ""&отч_сравн"
+    Set ch = NewChart(ws, "H28:O43")
+    AddSeries ch, "Другие производители", HelperRange(ws, GC_CH2 + 7), HelperRange(ws, GC_CH2 + 5)
+    AddSeries ch, "Маревен", HelperRange(ws, GC_CH2 + 8), HelperRange(ws, GC_CH2 + 5)
+    StyleBars ch, Array(C_OTHER, C_ACCENT)
+    On Error Resume Next
+    ch.HasLegend = False
+    On Error GoTo 0
+    HelperRange(ws, GC_CH2 + 7).Resize(, 2).NumberFormat = F_CH_PP2
+    NoteText ws, "H44", "Пять производителей с наибольшим и пять с наименьшим вкладом, Маревен синим."
+    NoteText ws, "H45", "Вклады всех производителей в сумме дают прирост категории."
+
+    MfrTableFormat ws
+    ws.Columns(ColL(GC_NET) & ":" & ColL(SM_COL + 22)).Hidden = True
+    On Error Resume Next
+    ws.Range("A1").Select
+    On Error GoTo 0
+    WriteLog "Лист «" & SH_MFR & "» построен"
+End Sub
+
+' Скрытая сводная листа 004: производитель, продажи за окно и сравнение, цена за шт, её изменение, доля промо, SKU
+Private Function MakerPivot(ByVal ws As Object) As Object
+    Dim pt As Object
+    Set pt = NewPivot(ws, ColL(GC_NET) & "6", "Производители отчёта")
+    pt.ManualUpdate = True
+    AddRowField pt, "[Продукты].[" & COL_PROD & "]"
+    AddDataField pt, MN("Продажи"), "Продажи "
+    AddDataField pt, MN("Продажи, сравнение"), "Продажи, сравнение "
+    AddDataField pt, MN("Цена за шт"), "Цена за шт "
+    AddDataField pt, MN("Изм. цены за шт, %"), "Изм. цены за шт "
+    AddDataField pt, MN("Доля промо"), "Доля промо "
+    AddDataField pt, MN("SKU с продажами"), "SKU с продажами "
+    StylePivot pt
+    pt.ColumnGrand = False
+    pt.RowGrand = False
+    pt.ManualUpdate = False
+    ConnectPivot pt
+    Set MakerPivot = pt
+End Function
+
+' Ячейка листа 004 с именем Маревен (скрытая строка мест): на неё ссылаются подсветки и ряды графика
+Private Function OwnRef() As String
+    OwnRef = "$" & ColL(GC_ROW + 1) & "$10"
+End Function
+
+' Подсветка Маревен там, где её место меняется со срезами. Условие без функций, StopIfTrue = False (см. RowLines).
+Private Sub OwnWash(ByVal ws As Object, ByVal rng As Object, ByVal cond As String)
+    On Error Resume Next
+    ws.Activate
+    rng.Cells(1, 1).Select
+    With rng.FormatConditions.Add(XL_EXPRESSION, , cond)
+        .StopIfTrue = False
+        .Interior.Color = C_WASH
+    End With
+    If Err.Number <> 0 Then Warn "Подсветка Маревен на листе «" & ws.Name & "»: " & Err.Description
+    On Error GoTo 0
+End Sub
+
+' Формулы листа 004. Скрытые строки 6-9: 4 крупнейших производителя по продажам за окно, 10: Маревен, 11: «Прочие».
+' Вклады в прирост по всем строкам сводной идут в график справа, внизу таблица всех производителей по местам.
+Private Function SpecMfr() As Collection
+    Dim sp As Collection, j As Long, c As String, P As String, r As Long, ownCell As String, tot As String, slots As String
+    Dim T1 As String, T0 As String, nm As String, s1 As String, s0 As String, lab As String
+    Set sp = New Collection
+    TotalsSpec sp
+    RankSpec sp, GC_NET, GC_RANK
+    T1 = "$" & ColL(GC_TOT) & "$3": T0 = "$" & ColL(GC_TOT + 1) & "$3"
+    ownCell = OwnRef()
+
+    ' места 1-4 и Маревен: позиция в сводной, имя, продажи за окно и за сравнение
+    P = "$" & ColL(GC_ROW) & "6"
+    SpecAdd sp, ColL(GC_ROW) & "6:" & ColL(GC_ROW) & "9", "=IFERROR(MATCH(ROW()-5," & AbsCol(GC_RANK + 1) & ",0),"""")"
+    SpecAdd sp, ColL(GC_ROW + 1) & "6:" & ColL(GC_ROW + 1) & "9", "=IF(" & P & "="""","""",INDEX(" & AbsCol(GC_NET) & "," & P & "))"
+    SpecAdd sp, ColL(GC_ROW) & "10", "=IFERROR(MATCH(" & ownCell & "," & AbsCol(GC_NET) & ",0),"""")"
+    SpecAdd sp, ColL(GC_ROW + 1) & "10", OWN
+    SpecAdd sp, ColL(GC_ROW + 1) & "11", "Прочие"
+    For j = 1 To 2
+        c = ColL(GC_ROW + 1 + j)
+        SpecAdd sp, c & "6:" & c & "10", "=IF(" & P & "="""",0,N(INDEX(" & AbsCol(GC_NET + j) & "," & P & ")))"
+    Next
+
+    ' доля в продажах и её изменение: плитки
+    nm = "$" & ColL(GC_ROW + 1) & "6": s1 = "$" & ColL(GC_ROW + 2) & "6": s0 = "$" & ColL(GC_ROW + 3) & "6"
+    SpecAdd sp, ColL(GC_CH1) & "5", "Доля"
+    SpecAdd sp, ColL(GC_CH1 + 1) & "5", "Изм. доли"
+    c = ColL(GC_CH1)
+    SpecAdd sp, c & "6:" & c & "10", "=IF(OR(" & nm & "=""""," & T1 & "<=0),""""," & s1 & "/" & T1 & ")"
+    c = ColL(GC_CH1 + 1)
+    SpecAdd sp, c & "6:" & c & "10", "=IF(OR(" & nm & "=""""," & T1 & "<=0," & T0 & "<=0),"""",(" & s1 & "/" & T1 & "-" & _
+                                     s0 & "/" & T0 & ")*100)"
+
+    ' вклад в прирост по строкам сводной: 5 наибольших и 5 наименьших, Маревен отдельным рядом
+    lab = ColL(GC_NET): s1 = ColL(GC_NET + 1): s0 = ColL(GC_NET + 2)
+    GeoChartSpec sp, GC_CH2, "=IF(AND($" & lab & "6<>"""",COUNT($" & s1 & "6:$" & s0 & "6)>0," & T0 & ">0),(N($" & s1 & _
+                             "6)-N($" & s0 & "6))/" & T0 & "*100,"""")", GC_NET, True
+
+    ' 13 месяцев: продажи мест 1-4, Маревен и всего рынка, доли, ряды графика
+    MonthAxisSpec sp
+    P = "$" & ColL(SM_COL + 3) & "5"
+    For j = 0 To 4
+        r = 6 + j
+        c = ColL(SM_COL + 5 + j)
+        SpecAdd sp, c & "4", "=$" & ColL(GC_ROW + 1) & "$" & r
+        SpecAdd sp, c & "5:" & c & "17", "=IF($" & ColL(GC_ROW + 1) & "$" & r & "="""",NA(),IFERROR(" & _
+            CVK("Продажи", TREND_SR, "," & P & ",""[Продукты].[" & COL_PROD & "].&[""&SUBSTITUTE($" & ColL(GC_ROW + 1) & _
+                "$" & r & ",""]"",""]]"")&""]""") & ",NA()))"
+    Next
+    tot = ColL(SM_COL + 10)
+    SpecAdd sp, tot & "4", "Весь рынок"
+    SpecAdd sp, tot & "5:" & tot & "17", "=IFERROR(" & CVK("Продажи", TREND_SR, "," & P) & ",NA())"
+    ' доли мест 1-4 и Маревен; без продаж в месяце доля 0
+    For j = 0 To 4
+        c = ColL(SM_COL + 11 + j)
+        SpecAdd sp, c & "5:" & c & "17", "=IF(AND(ISNUMBER(" & ColL(SM_COL + 5 + j) & "5),ISNUMBER($" & tot & "5)),IF($" & tot & _
+                                         "5>0," & ColL(SM_COL + 5 + j) & "5/$" & tot & "5,0),0)"
+    Next
+    ' ряды графика: места 1-4 без Маревен (её линия отдельная), Маревен, прочие; месяц без данных рынка - разрыв
+    slots = "$" & ColL(GC_ROW + 1) & "$6:$" & ColL(GC_ROW + 1) & "$9"
+    SpecAdd sp, ColL(SM_COL + 16) & "4", "Ряды графика"
+    For j = 0 To 3
+        c = ColL(SM_COL + 16 + j)
+        nm = "$" & ColL(GC_ROW + 1) & "$" & (6 + j)
+        SpecAdd sp, c & "5:" & c & "17", "=IF(OR(" & nm & "=""""," & nm & "=" & ownCell & ",NOT(ISNUMBER($" & tot & "5))),NA()," & _
+                                         "IF($" & tot & "5>0," & ColL(SM_COL + 11 + j) & "5,NA()))"
+    Next
+    c = ColL(SM_COL + 20)
+    SpecAdd sp, c & "5:" & c & "17", "=IF(NOT(ISNUMBER($" & tot & "5)),NA(),IF($" & tot & "5>0," & ColL(SM_COL + 15) & "5,NA()))"
+    c = ColL(SM_COL + 21)
+    SpecAdd sp, c & "5:" & c & "17", "=IF(NOT(ISNUMBER($" & tot & "5)),NA(),IF($" & tot & "5>0,MAX(0,1-SUM(" & _
+                                     ColL(SM_COL + 11) & "5:" & ColL(SM_COL + 14) & "5)-IF(COUNTIF(" & slots & "," & ownCell & _
+                                     ")>0,0," & ColL(SM_COL + 15) & "5)),NA()))"
+
+    MfrTableSpec sp
+    Set SpecMfr = sp
+End Function
+
+' Таблица листа 004: заголовок, пояснение, шапка, «Итого», строки по убыванию продаж (места из скрытой сводной)
+Private Sub MfrTableSpec(ByVal sp As Collection)
+    Dim t As Long, a As Long, z As Long, hr As Long, rg As String, k As Long, hd As Variant
+    Dim P As String, B As String, s1 As String, s0 As String, T1 As String, T0 As String
+    hr = MFR_TOP + 2: t = MFR_TOP + 3: a = t + 1: z = t + N_MFR_ROWS
+    P = "$" & ColL(GC_ROW) & a: B = "$B" & a
+    s1 = "$" & ColL(GC_ROW + 1) & a: s0 = "$" & ColL(GC_ROW + 2) & a
+    T1 = "$" & ColL(GC_TOT) & "$3": T0 = "$" & ColL(GC_TOT + 1) & "$3"
+    rg = a & ":"
+
+    SpecAdd sp, "B" & MFR_TOP, "=""Производители: продажи в ""&отч_ед_подп&"", доли, вклад в прирост и цены"""
+    SpecAdd sp, "B" & (MFR_TOP + 1), "Все производители выбранного рынка по убыванию продаж за окно, строка Маревен подсвечена. " & _
+                                      "Доля и вклад: от строки «Итого»."
+    hd = Array("Производитель", "=""Продажи, ""&отч_ед_подп", "=""Прирост к ""&отч_сравн", "Доля в продажах", _
+               "Изм. доли, п.п.", "Вклад в прирост, п.п.", "Цена за шт, руб", "Изм. цены за шт", "Доля промо", "SKU с продажами")
+    For k = 0 To 9
+        SpecAdd sp, ColL(2 + k) & hr, CStr(hd(k))
+    Next
+
+    ' позиция строки в сводной и её значения (скрытые столбцы): продажи пустые как 0, цены и доли остаются пустыми
+    SpecAdd sp, ColL(GC_ROW) & rg & ColL(GC_ROW) & z, "=IFERROR(MATCH(ROW()-" & t & "," & AbsCol(GC_RANK + 1) & ",0),"""")"
+    For k = 1 To 2
+        SpecAdd sp, ColL(GC_ROW + k) & rg & ColL(GC_ROW + k) & z, "=IF(" & P & "="""","""",N(INDEX(" & AbsCol(GC_NET + k) & _
+                                                                  "," & P & ")))"
+    Next
+    For k = 3 To 6
+        SpecAdd sp, ColL(GC_ROW + k) & rg & ColL(GC_ROW + k) & z, "=IF(" & P & "="""","""",IF(ISNUMBER(INDEX(" & _
+            AbsCol(GC_NET + k) & "," & P & ")),INDEX(" & AbsCol(GC_NET + k) & "," & P & "),""""))"
+    Next
+    ' строки таблицы
+    SpecAdd sp, "B" & rg & "B" & z, "=IF(" & P & "="""","""",INDEX(" & AbsCol(GC_NET) & "," & P & "))"
+    SpecAdd sp, "C" & rg & "C" & z, "=IF(" & B & "="""",""""," & s1 & "/отч_масштаб)"
+    SpecAdd sp, "D" & rg & "D" & z, "=IF(OR(" & B & "=""""," & s0 & "<=0),""""," & s1 & "/" & s0 & "-1)"
+    SpecAdd sp, "E" & rg & "E" & z, "=IF(OR(" & B & "=""""," & T1 & "<=0),""""," & s1 & "/" & T1 & ")"
+    SpecAdd sp, "F" & rg & "F" & z, "=IF(OR(" & B & "=""""," & T1 & "<=0," & T0 & "<=0),"""",(" & s1 & "/" & T1 & "-" & _
+                                    s0 & "/" & T0 & ")*100)"
+    SpecAdd sp, "G" & rg & "G" & z, "=IF(OR(" & B & "=""""," & T0 & "<=0),"""",(" & s1 & "-" & s0 & ")/" & T0 & "*100)"
+    For k = 3 To 6
+        SpecAdd sp, ColL(5 + k) & rg & ColL(5 + k) & z, "=IF(" & B & "="""",""""," & "$" & ColL(GC_ROW + k) & a & ")"
+    Next
+    ' итог: выбранный рынок целиком
+    SpecAdd sp, "B" & t, "Итого"
+    SpecAdd sp, "C" & t, "=" & T1 & "/отч_масштаб"
+    SpecAdd sp, "D" & t, "=IF(" & T0 & ">0," & T1 & "/" & T0 & "-1,"""")"
+    SpecAdd sp, "E" & t, "=IF(" & T1 & ">0,1,"""")"
+    SpecAdd sp, "G" & t, "=IF(" & T0 & ">0,(" & T1 & "-" & T0 & ")/" & T0 & "*100,"""")"
+    SpecAdd sp, "H" & t, "=IFERROR(" & CVK("Цена за шт", ALL_SR) & ","""")"
+    SpecAdd sp, "I" & t, "=IFERROR(" & CVK("Изм. цены за шт, %", ALL_SR) & ","""")"
+    SpecAdd sp, "J" & t, "=IFERROR(" & CVK("Доля промо", ALL_SR) & ","""")"
+    SpecAdd sp, "K" & t, "=IFERROR(" & CVK("SKU с продажами", ALL_SR) & ","""")"
+End Sub
+
+' Плитки листа 004: доли 4 крупнейших производителей по продажам за окно и изменение к сравнению
+Private Function MfrTiles() As Variant
+    Dim out(3) As Variant, i As Long, c As Variant, n As Variant, nm As String, r As String
+    c = Array(2, 4, 8, 12)
+    n = Array(2, 4, 4, 4)
+    For i = 0 To 3
+        r = CStr(6 + i)
+        nm = "$" & ColL(GC_ROW + 1) & "$" & r
+        out(i) = Array(19, c(i), n(i), "=IF(" & nm & "="""",""Нет данных""," & nm & "&"": доля в продажах"")", _
+                       "=IF($" & ColL(GC_CH1) & "$" & r & "="""",""-"",$" & ColL(GC_CH1) & "$" & r & ")", F_PCT, _
+                       "=$" & ColL(GC_CH1 + 1) & "$" & r, F_PP, 18)
+    Next
+    MfrTiles = out
+End Function
+
+' Оформление таблицы листа 004: шапка, итог, форматы, линии строк, строка Маревен
+Private Sub MfrTableFormat(ByVal ws As Object)
+    Dim hr As Long, t As Long, a As Long, z As Long, fm As Variant, i As Long
+    hr = MFR_TOP + 2: t = MFR_TOP + 3: a = t + 1: z = t + N_MFR_ROWS
+    With ws.Range("B" & MFR_TOP)
+        .Font.Bold = True
+        .Font.Size = 11
+        .Font.Color = C_INK
+    End With
+    With ws.Range("B" & (MFR_TOP + 1))
+        .Font.Size = 9
+        .Font.Color = C_MUTED
+    End With
+    With ws.Range("B" & hr & ":K" & hr)
+        .Font.Bold = True
+        .Font.Color = C_INK
+        .Interior.Color = C_TILE
+        .WrapText = True
+        .VerticalAlignment = XL_CENTER
+        .HorizontalAlignment = XL_CENTER
+    End With
+    ws.Range("B" & hr).HorizontalAlignment = XL_LEFT
+    ws.Rows(hr).RowHeight = 42
+    With ws.Range("B" & t & ":K" & t)
+        .Font.Bold = True
+        .Borders(XL_EDGE_BOTTOM).LineStyle = XL_CONTINUOUS
+        .Borders(XL_EDGE_BOTTOM).Color = C_INK2
+    End With
+    fm = Array(F_TSALES, F_GROWTH, F_PCT, F_T_PP, F_T_PP2_GOOD, F_PRICE, F_CHG, F_PCT, F_INT)
+    For i = 0 To 8
+        ws.Range(ws.Cells(t, 3 + i), ws.Cells(z, 3 + i)).NumberFormat = fm(i)
+    Next
+    RowLines ws, a, z, 11
+    OwnWash ws, ws.Range("B" & a & ":K" & z), "=$B" & a & "=" & OwnRef()
+End Sub
+
+' Доли производителей по месяцам: 4 крупнейших серыми линиями, Маревен синей, прочие светлым пунктиром.
+' Легенды нет: имя ряда стоит у последнего месяца, справа под имена оставлено поле.
+Private Sub StyleShareLines(ByVal ch As Object)
+    Dim i As Long, n As Long, s As Object
+    On Error Resume Next
+    ch.ChartType = XL_LINE
+    n = ch.SeriesCollection.Count
+    For i = 1 To n
+        Set s = ch.SeriesCollection(i)
+        With s.Format.Line
+            If i = n - 1 Then
+                .ForeColor.RGB = C_ACCENT
+                .Weight = 2.5
+            ElseIf i = n Then
+                .ForeColor.RGB = C_OTHER
+                .Weight = 1.5
+                .DashStyle = MSO_DASH
+            Else
+                .ForeColor.RGB = C_MUTED
+                .Weight = 1.5
+            End If
+        End With
+        With s.Points(s.Points.Count)
+            .HasDataLabel = True
+            .DataLabel.ShowValue = False
+            .DataLabel.ShowSeriesName = True
+            .DataLabel.Position = XL_LABEL_RIGHT
+            .DataLabel.Font.Size = 8
+            .DataLabel.Font.Color = IIf(i = n - 1, C_ACCENT, C_INK2)
+        End With
+    Next
+    With ch.Axes(XL_VALUE)
+        .HasMajorGridlines = True
+        .MajorGridlines.Format.Line.ForeColor.RGB = C_GRID
+        .TickLabels.NumberFormatLinked = True
+        .Format.Line.Visible = MSO_FALSE
+    End With
+    With ch.Axes(XL_CATEGORY)
+        .TickLabelSpacing = 1
+        .TickLabels.Font.Size = 8
+        .Format.Line.ForeColor.RGB = C_GRID
+    End With
+    ch.HasLegend = False
+    ch.HasTitle = False
+    ch.PlotArea.InsideWidth = ch.ChartArea.Width - ch.PlotArea.InsideLeft - 120
+    If Err.Number <> 0 Then WriteLog "Оформление графика долей производителей: " & Err.Description
+    On Error GoTo 0
+End Sub
+
+' Ось 13 месяцев по последний месяц окна (столбцы SM_COL..SM_COL+4, строки 5-17) для графиков по месяцам
+Private Sub MonthAxisSpec(ByVal sp As Collection)
+    Dim i As Long, c As String, hd As Variant
+    hd = Array("Месяцев назад", "Номер месяца", "ГГГГММ", "Член куба", "Подпись")
+    For i = 0 To 4
+        SpecAdd sp, ColL(SM_COL + i) & "4", CStr(hd(i))
+    Next
+    c = ColL(SM_COL)
+    For i = 0 To 12
+        SpecAdd sp, c & (5 + i), CStr(12 - i)
+    Next
+    SpecAdd sp, ColL(SM_COL + 1) & "5:" & ColL(SM_COL + 1) & "17", "=INT(отч_конец/100)*12+MOD(отч_конец,100)-1-" & c & "5"
+    SpecAdd sp, ColL(SM_COL + 2) & "5:" & ColL(SM_COL + 2) & "17", "=INT(" & ColL(SM_COL + 1) & "5/12)*100+MOD(" & _
+                                                                 ColL(SM_COL + 1) & "5,12)+1"
+    SpecAdd sp, ColL(SM_COL + 3) & "5:" & ColL(SM_COL + 3) & "17", "=""[Календарь].[Период].&[""&" & ColL(SM_COL + 2) & "5&""]"""
+    SpecAdd sp, ColL(SM_COL + 4) & "5:" & ColL(SM_COL + 4) & "17", "=IFERROR(" & FxMonAxis(ColL(SM_COL + 2) & "5") & ","""")"
+End Sub
 
 '==============================================================================
 '  Формулы листов списком: адрес и формула (или текст). Тот же список проверяется вне Excel.
@@ -2287,11 +2638,12 @@ Private Sub BuildGlossary()
         "Лист «" & SH_CAT & "». Графики по месяцам не зависят от окна и сравнения в срезах: продажи идут по месяцам " & _
         "рядом с теми же месяцами год назад, факторы изменения продаж всегда MAT к YA.", _
         "Лист «" & SH_GEO & "». Вклад в долю Маревен: на сколько п.п. строка изменила долю Маревен в итоге таблицы, " & _
-        "в сумме по строкам это изменение доли. Потенциал Маревен: сколько продаж добавится, если доля Маревен в строке " & _
-        "дотянется до доли в итоге; где доля выше итога, потенциал 0.", _
+        "в сумме по строкам это изменение доли.", _
         "Лист «" & SH_SEG & "». Сегменты из классификатора: вид упаковки, внешние параметры (консистенция бульонов, " & _
         "вид лапши) и интервал веса. Плитки и графики показывают 4 крупнейших вида упаковки по продажам за окно, " & _
-        "остальные виды собраны в «Прочие».")
+        "остальные виды собраны в «Прочие».", _
+        "Лист «" & SH_MFR & "». Производитель: «" & COL_PROD & "» из классификатора. Плитки: 4 крупнейших по продажам " & _
+        "за окно. График долей: эти 4 и Маревен, остальные в «Прочие». Таблица: все производители по убыванию продаж.")
     r = 5
     SectionTitle ws, "B" & r, "Как читать показатели"
     For i = 0 To UBound(rules)
@@ -2354,8 +2706,9 @@ Private Sub BuildChecks()
         .Font.Bold = True
         .Font.Color = C_INK
     End With
-    ws.Range("B3").Value = "Считается при текущих срезах: последний месяц, сеть, ФО, регион, категория. Проверки 8-10 сверяют " & _
-                           "таблицы листов «" & SH_GEO & "» и «" & SH_SEG & "» с итогом рынка при выбранных окне и единице."
+    ws.Range("B3").Value = "Считается при текущих срезах: последний месяц, сеть, ФО, регион, категория. Проверки 8-11 сверяют " & _
+                           "таблицы листов «" & SH_GEO & "», «" & SH_SEG & "» и «" & SH_MFR & "» с итогом рынка при выбранных " & _
+                           "окне и единице."
     ws.Range("B3").Font.Color = C_INK2
 
     ' Помесячные продажи за 36 месяцев по последний месяц окна (скрытые столбцы AA:AE)
@@ -2393,6 +2746,8 @@ Private Sub BuildChecks()
              "=N(" & ShRef(SH_GEO, "I", GEO_REG_TOP + 3, 0) & ")", 0.001
     CheckRow ws, 15, "Сегменты: продажи всех видов упаковки в сумме = продажам рынка", _
              "=N(SUM(" & ShRef(SH_SEG, ColL(GC_NET + 1), 6, HLP_LAST) & "))", "=N(" & ShRef(SH_SEG, ColL(GC_TOT), 3, 0) & ")", 0.5
+    CheckRow ws, 16, "Производители: продажи всех производителей в сумме = продажам рынка", _
+             "=N(SUM(" & ShRef(SH_MFR, ColL(GC_NET + 1), 6, HLP_LAST) & "))", "=N(" & ShRef(SH_MFR, ColL(GC_TOT), 3, 0) & ")", 0.5
     On Error Resume Next
     With ws.Range("E6:E" & (5 + N_CHECKS)).FormatConditions
         .Delete
@@ -2489,7 +2844,8 @@ Private Sub BuildMaster()
         Array("Аналитические данные", "Территориальный обзор", "Обзор категории в разрезе сетей и регионов", 2, SH_GEO), _
         Array("Аналитические данные", "Обзор сегментов категории", "Обзор сегментов: вид упаковки, внешние параметры, вес", 3, _
               SH_SEG), _
-        Array("Аналитические данные", "Выводы", "Резюме: что произошло за период и что это значит для Маревен", 4, SH_SUM), _
+        Array("Аналитические данные", "Конкурентный обзор", "Обзор производителей: доли, вклад в прирост, цены", 4, SH_MFR), _
+        Array("Аналитические данные", "Выводы", "Резюме: что произошло за период и что это значит для Маревен", 5, SH_SUM), _
         Array("Справочно", "", "Глоссарий показателей", 0, SH_GLOS), _
         Array("Справочно", "", "Проверка расчётов", 0, SH_CHK))
     r = 12
@@ -2540,8 +2896,9 @@ Private Sub BuildMaster()
                 "Если снять выбор в срезе «Окно», показатели считаются за все месяцы, выбранные в срезе «Последний месяц».", _
                 "Единица: руб, кг или шт. Продажи показаны в млн руб, тоннах или млн шт, цены всегда в рублях.", _
                 "Маревен выделена цветом и стоит на своём месте в рейтингах.", _
-                "Таблицы листа «" & SH_GEO & "» показывают сети и регионы, выбранные в срезах. Сводную на листе «" & SH_SEG & _
-                "» можно сортировать и раскрывать кнопками + и -: вид упаковки, внешние параметры, вес.", _
+                "Таблицы листов «" & SH_GEO & "» и «" & SH_MFR & "» показывают сети, регионы и производителей рынка, " & _
+                "выбранного в срезах. Сводную на листе «" & SH_SEG & "» можно сортировать и раскрывать кнопками + и -: " & _
+                "вид упаковки, внешние параметры, вес.", _
                 "Обновление данных: Данные -> Обновить всё (или макрос ОбновитьОтчёт), затем лист «" & SH_CHK & "».", _
                 "Как считается каждый показатель: лист «" & SH_GLOS & "».")
     For i = 0 To UBound(how)
@@ -2569,7 +2926,7 @@ End Sub
 
 Private Sub OrderSheets()
     Dim seq As Variant, i As Long
-    seq = Array(SH_MASTER, SH_CAT, SH_GEO, SH_SEG, SH_SUM, SH_GLOS, SH_CHK, SH_LOG)
+    seq = Array(SH_MASTER, SH_CAT, SH_GEO, SH_SEG, SH_MFR, SH_SUM, SH_GLOS, SH_CHK, SH_LOG)
     On Error Resume Next
     wb.Worksheets(SH_MASTER).Move Before:=wb.Worksheets(1)
     For i = 1 To UBound(seq)
