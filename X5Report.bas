@@ -1,7 +1,7 @@
 Attribute VB_Name = "X5Report"
 '==============================================================================
 '  X5 Dialog: сборщик отчёта на модели куба
-'  Версия 0.9.1, месячный куб. Листы: Master (оглавление), 001 (обзор категорий),
+'  Версия 0.9.2, месячный куб. Листы: Master (оглавление), 001 (обзор категорий),
 '  002 (сети и регионы), 003 (сегменты: вид упаковки, внешние параметры, вес),
 '  004 (производители), 005 (бренды и линии), 006 (резюме), «Глоссарий» и «Проверка».
 '
@@ -300,7 +300,8 @@ Private Sub InitConsts()
     ' форматы ячеек (английские коды для Range.NumberFormat): знак и цвет вместо стрелок
     F_SALES = "#,##0.0"
     F_TSALES = "[>=100]#,##0;#,##0.0"
-    F_GROWTH = "[Color10]+0.0%;[Red]-0.0%;0.0%"
+    ' прирост от 1000% (почти нулевая база год назад) показывается как «>+999%»
+    F_GROWTH = "[Color10][>=10]" & Q & ">+999%" & Q & ";[Red][<0]-0.0%;[Color10]+0.0%"
     F_CHG = "+0.0%;-0.0%;0.0%"
     F_PCT = "0.0%"
     F_PP_GOOD = "[Color10]+0.0" & Q & " п.п." & Q & ";[Red]-0.0" & Q & " п.п." & Q & ";0.0" & Q & " п.п." & Q
@@ -840,8 +841,11 @@ Private Function DPbp(ByVal x As String) As String
     DPbp = "CALCULATE(" & x & ", ALL('Продукты'))"
 End Function
 
+' Продажи Маревен внутри текущего контекста. KEEPFILTERS обязателен: без него в строке другого производителя
+' (сводная по производителям) фильтр «производитель = Маревен» заменял фильтр строки, и мера давала продажи
+' Маревен по всему рынку в каждой строке. С KEEPFILTERS у чужого производителя пусто, у Маревен её продажи.
 Private Function DOwn(ByVal x As String) As String
-    DOwn = "CALCULATE(" & x & ", 'Продукты'[" & COL_PROD & "] = """ & OWN & """)"
+    DOwn = "CALCULATE(" & x & ", KEEPFILTERS('Продукты'[" & COL_PROD & "] = """ & OWN & """))"
 End Function
 
 ' TDP одного месяца как доля: магазины с продажами SKU / магазины с продажами ПБП из таблицы итогов X5
@@ -1561,7 +1565,7 @@ Private Function SpecGeo() As Collection
 
     lab = ColL(GC_REG): s1 = ColL(GC_REG + 1): s0 = ColL(GC_REG + 2): m1 = ColL(GC_REG + 3): m0 = ColL(GC_REG + 4)
     t1 = "$" & ColL(GC_TOT) & "$3": t0 = "$" & ColL(GC_TOT + 1) & "$3"
-    ex = "AND($" & lab & "6<>"""",COUNT($" & s1 & "6:$" & m0 & "6)>0,"
+    ex = "AND($" & lab & "6<>""""," & HasSales("$" & s1 & "6", "$" & s0 & "6") & ","
     GeoChartSpec sp, GC_CH1, "=IF(" & ex & t0 & ">0),(N($" & s1 & "6)-N($" & s0 & "6))/" & t0 & "*100,"""")", GC_REG, 0
     GeoChartSpec sp, GC_CH2, "=IF(" & ex & t1 & ">0," & t0 & ">0),(N($" & m1 & "6)/" & t1 & "-N($" & m0 & "6)/" & t0 & _
                              ")*100,"""")", GC_REG, 0
@@ -1970,12 +1974,19 @@ Private Sub TotalsSpec(ByVal sp As Collection)
     SpecAdd sp, ColL(GC_TOT + 4) & "3", "=IFERROR(" & CVK("Индекс цены Маревен", ALL_SR) & ","""")"
 End Sub
 
-' Место строки сводной (столбец pc - подпись, pc+1 - продажи) по продажам без повторов: столбцы rc и rc+1
+' Строка сводной есть в рейтинге, таблицах и графиках, только если у неё ненулевые продажи в окне или в сравнении.
+' Строки, где непусты лишь меры Маревен или цены, отбрасываются (s1, s0 - ссылки на ячейки продаж строки)
+Private Function HasSales(ByVal s1 As String, ByVal s0 As String) As String
+    HasSales = "OR(N(" & s1 & ")<>0,N(" & s0 & ")<>0)"
+End Function
+
+' Место строки сводной (столбец pc - подпись, pc+1 - продажи, pc+2 - продажи сравнения) по продажам без повторов:
+' столбцы rc и rc+1
 Private Sub RankSpec(ByVal sp As Collection, ByVal pc As Long, ByVal rc As Long)
     Dim v As String, rk As String
     v = ColL(rc): rk = ColL(rc + 1)
-    SpecAdd sp, v & "6:" & v & HLP_LAST, "=IF(AND(" & ColL(pc) & "6<>"""",COUNT(" & ColL(pc + 1) & "6:" & ColL(pc + 4) & _
-                                          "6)>0),N(" & ColL(pc + 1) & "6),"""")"
+    SpecAdd sp, v & "6:" & v & HLP_LAST, "=IF(AND(" & ColL(pc) & "6<>""""," & HasSales(ColL(pc + 1) & "6", ColL(pc + 2) & "6") & _
+                                          "),N(" & ColL(pc + 1) & "6),"""")"
     SpecAdd sp, rk & "6:" & rk & HLP_LAST, "=IF(" & v & "6="""","""",RANK(" & v & "6," & AbsCol(rc) & ",0)+COUNTIF($" & _
                                            v & "$5:" & v & "5," & v & "6))"
 End Sub
@@ -2171,7 +2182,7 @@ Private Function SpecTop(ByVal dimCol As String, ByVal topRow As Long, ByVal nRo
     ' строки сводной: признак Маревен (на неё больше половины продаж окна и сравнения), продажи строк Маревен
     fc = ColL(GC_RANK + 2): mv = ColL(GC_RANK + 3)
     SpecAdd sp, fc & "5", "Маревен"
-    SpecAdd sp, fc & "6:" & fc & HLP_LAST, "=IF(AND($" & lab & "6<>"""",COUNT($" & s1 & "6:$" & ColL(GC_NET + 4) & "6)>0),(N($" & _
+    SpecAdd sp, fc & "6:" & fc & HLP_LAST, "=IF(AND($" & lab & "6<>""""," & HasSales("$" & s1 & "6", "$" & s0 & "6") & "),(N($" & _
         ColL(GC_NET + 3) & "6)+N($" & ColL(GC_NET + 4) & "6))>(N($" & s1 & "6)+N($" & s0 & "6))/2,FALSE)"
     SpecAdd sp, mv & "6:" & mv & HLP_LAST, "=IF($" & fc & "6,N($" & s1 & "6),"""")"
 
@@ -2203,7 +2214,8 @@ Private Function SpecTop(ByVal dimCol As String, ByVal topRow As Long, ByVal nRo
                                      T1 & "-$" & ColL(GC_ROW + 3) & "6/" & T0 & ")*100)"
 
     ' вклад в прирост по строкам сводной: 5 наибольших и 5 наименьших, строки Маревен отдельным рядом
-    GeoChartSpec sp, GC_CH2, "=IF(AND($" & lab & "6<>"""",COUNT($" & s1 & "6:$" & s0 & "6)>0," & T0 & ">0),(N($" & s1 & _
+    GeoChartSpec sp, GC_CH2, "=IF(AND($" & lab & "6<>""""," & HasSales("$" & s1 & "6", "$" & s0 & "6") & "," & T0 & _
+                             ">0),(N($" & s1 & _
                              "6)-N($" & s0 & "6))/" & T0 & "*100,"""")", GC_NET, GC_RANK + 2
 
     ' 13 месяцев: продажи мест 1-6 и всего рынка
@@ -2430,7 +2442,8 @@ Private Sub StyleStackSlots(ByVal ch As Object, ByVal pct As Boolean)
         .HasMajorGridlines = True
         .MajorGridlines.Format.Line.ForeColor.RGB = C_GRID
         .Format.Line.Visible = MSO_FALSE
-        If Not pct Then .TickLabels.NumberFormatLinked = True
+        ' ось абсолютов в общем формате: формат таблицы давал смесь «50,0» и «100», а целые теряли бы доли при малых продажах
+        If Not pct Then .TickLabels.NumberFormat = "General"
     End With
     With ch.Axes(XL_CATEGORY)
         .TickLabelSpacing = 1
