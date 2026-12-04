@@ -1,0 +1,225 @@
+Правки x5_export.py и x5_build.py: паспорт данных на каждом шаге
+
+x5_build.py: поверх прошлых правок (0.12.2). Каждый блок НАЙТИ встречается в файле ровно один раз.
+Копируй строки целиком, с пробелами в начале: в Python отступы важны. Пути в начале файлов не меняются.
+
+################ x5_export.py ################
+
+======== x5_export.py, 1 из 2. перед def main(): функция паспорта, она спрашивает клик про последние три периода
+
+НАЙТИ:
+<<<<
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+>>>>
+
+ЗАМЕНИТЬ НА:
+<<<<
+def passport(table):
+    """Последние три периода в клике: те же цифры печатает x5_build.py по файлу и по тому, что уходит в куб.
+    Где они разошлись, там и пропали данные."""
+    group = "upper(trimBoth(ifNull(toString(product_group), '')))"
+    sql = (f"SELECT toString(period_start_date) AS p_start, count() AS n_rows, "
+           f"uniqExact(ifNull(toString(network), ''), ifNull(toString(region), ''), ifNull(toString(plu), '')) AS n_keys, "
+           f"countIf({group} != 'TOTAL') AS n_plu, "
+           f"countIf({group} != 'TOTAL' AND total_stores_count > 0) AS n_plu_st, "
+           f"countIf({group} != 'TOTAL' AND total_weighted_distribution_pct > 0) AS n_plu_wd, "
+           f"countIf({group} = 'TOTAL') AS n_tot, "
+           f"countIf({group} = 'TOTAL' AND total_stores_count > 0) AS n_tot_st "
+           f"FROM {table} GROUP BY p_start ORDER BY p_start DESC LIMIT 3 FORMAT TSV")
+    try:
+        lines = ask(sql).text.strip().splitlines()
+    except (SystemExit, Exception) as e:
+        print(f"  паспорт по клику не снят: {e}")
+        return
+    print("  последние периоды в клике: PLU / с магазинами / с WD, итогов категории / с магазинами")
+    for line in reversed(lines):
+        p, n, keys, plu, plu_st, plu_wd, tot, tot_st = line.split("\t")
+        dup = f"  ! повторов строк: {int(n) - int(keys)}" if n != keys else ""
+        print(f"    {p[8:10]}.{p[5:7]}.{p[:4]}: PLU {plu} / {plu_st} / {plu_wd}, итогов {tot} / {tot_st}{dup}")
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+>>>>
+
+======== x5_export.py, 2 из 2. в main: полный путь записанного файла и паспорт сразу после выгрузки
+
+НАЙТИ:
+<<<<
+        print(f"{table}: {got} строк -> {final.name} ({final.stat().st_size / 1e6:.0f} МБ)")
+>>>>
+
+ЗАМЕНИТЬ НА:
+<<<<
+        print(f"{table}: {got} строк -> {final.resolve()} ({final.stat().st_size / 1e6:.0f} МБ)")
+        passport(table)
+>>>>
+
+################ x5_build.py ################
+
+======== x5_build.py, 1 из 7. read_source: какой файл прочитан и когда он выгружен; предупреждение, если файлу больше 12 часов
+
+НАЙТИ:
+<<<<
+    log(f"  {path.name}: строк {len(df)}")
+>>>>
+
+ЗАМЕНИТЬ НА:
+<<<<
+    stamp = dt.datetime.fromtimestamp(path.stat().st_mtime)
+    hours = (dt.datetime.now() - stamp).total_seconds() / 3600
+    log(f"  {path.name}: строк {len(df)}, файл {path.resolve()} от {stamp:%d.%m.%Y %H:%M}")
+    if hours > 12:
+        log(f"  ! файлу выгрузки {hours:.0f} ч. Если x5_export.py запускался только что, сборка читает не тот файл: "
+            f"папка OUT в x5_export.py должна совпадать с этой")
+>>>>
+
+======== x5_build.py, 2 из 7. перед def load_contour: функция паспорта по файлу
+
+НАЙТИ:
+<<<<
+def load_contour(name):
+>>>>
+
+ЗАМЕНИТЬ НА:
+<<<<
+def coverage(plu, tot, weekly):
+    """По периодам: строки PLU, из них с магазинами и с WD; итоги категории, из них с магазинами.
+    Период - начало недели (месяца), как после склейки частей."""
+    key = lambda d: d["НачалоПериода"].dt.to_period("W-SUN" if weekly else "M").dt.start_time
+    pos = lambda d, col: d[col].gt(0).groupby(key(d)).sum()
+    return pd.DataFrame({"PLU": plu.groupby(key(plu)).size(), "PLU_маг": pos(plu, "TOTAL_Магазины"),
+                         "PLU_WD": pos(plu, "TOTAL_ВзвДистр"), "итогов": tot.groupby(key(tot)).size(),
+                         "итогов_маг": pos(tot, "TOTAL_Магазины")}).fillna(0).astype(int)
+
+
+def load_contour(name):
+>>>>
+
+======== x5_build.py, 3 из 7. load_contour: паспорт выгрузки до любой обработки
+
+НАЙТИ:
+<<<<
+    df = read_source(name)
+    exact = df.duplicated()
+>>>>
+
+ЗАМЕНИТЬ НА:
+<<<<
+    df = read_source(name)
+    weekly = name == "weekly"
+    src = coverage(df[~df["ЭтоИтог"]], df[df["ЭтоИтог"]], weekly)
+    exact = df.duplicated()
+>>>>
+
+======== x5_build.py, 4 из 7. load_contour: сверка с выгрузкой (стоп, если сборка что-то потеряла), паспорт и пропуски по периодам. Заменяет блок «Итоги категории по периодам» из прошлых правок
+
+НАЙТИ:
+<<<<
+    # Итоги категории по периодам. Без них у периода нет магазинов группы: ND и TDP за него в отчёте не посчитаются
+    per_fact = fact.groupby("НачалоПериода").size()
+    per_cat = cat.groupby("НачалоПериода")["TOTAL_Магазины"].agg(строк="size", сМагазинами=lambda v: int((v > 0).sum()))
+    dates = lambda ds: ", ".join(f"{d:%d.%m.%Y}" for d in ds[:12]) + (f" и ещё {len(ds) - 12}" if len(ds) > 12 else "")
+    no_total = [d for d in per_fact.index if d not in per_cat.index]
+    no_stores = [d for d in per_cat.index if d in per_fact.index and per_cat.loc[d, "сМагазинами"] == 0]
+    extra = [d for d in per_cat.index if d not in per_fact.index]
+    if no_total:
+        log(f"  ! периоды с продажами, но без итогов категории (TOTAL): {dates(no_total)}. "
+            f"Магазинов группы, ND и TDP за них не будет: проверь итоговые строки в клике")
+    if no_stores:
+        log(f"  ! периоды, где в итогах категории нет магазинов: {dates(no_stores)}. ND и TDP за них не посчитаются")
+    if extra:
+        log(f"  ! итоги категории за периоды без продаж PLU: {dates(extra)}. В календаре куба их нет, к месяцам они не привяжутся")
+    last = per_fact.index.max()
+    got = per_cat.reindex([last]).fillna(0).iloc[0]
+    log(f"  итоги категории за последний период {last:%d.%m.%Y}: строк {int(got['строк'])}, с магазинами {int(got['сМагазинами'])}")
+>>>>
+
+ЗАМЕНИТЬ НА:
+<<<<
+    # Сверка с выгрузкой: в периоде, где в выгрузке есть магазины, WD или итоги, они должны дойти до куба
+    out = coverage(fact, cat, weekly)
+    lost = [f"{c} за {d:%d.%m.%Y}" for d in src.index for c in ["PLU", "PLU_маг", "PLU_WD", "итогов_маг"]
+            if src.loc[d, c] > 0 and (d not in out.index or out.loc[d, c] == 0)]
+    if lost:
+        raise SystemExit("СТОП. Сборка потеряла то, что есть в выгрузке: " + ", ".join(lost[:12]))
+
+    # Паспорт: последние периоды так, как они уйдут в куб. Те же цифры печатает x5_export.py по клику
+    log("  последние периоды: PLU / с магазинами / с WD, итогов категории / с магазинами")
+    for d, r in out.tail(3).iterrows():
+        log(f"    {d:%d.%m.%Y}: PLU {r['PLU']} / {r['PLU_маг']} / {r['PLU_WD']}, итогов {r['итогов']} / {r['итогов_маг']}")
+    dates = lambda ds: ", ".join(f"{d:%d.%m.%Y}" for d in ds[:12]) + (f" и ещё {len(ds) - 12}" if len(ds) > 12 else "")
+    with_plu = out[out["PLU"] > 0]
+    gaps = {"итогов категории (TOTAL), магазинов группы, ND и TDP не будет": with_plu.index[with_plu["итогов"] == 0],
+            "в итогах категории нет магазинов, ND и TDP не будет": with_plu.index[(with_plu["итогов"] > 0) & (with_plu["итогов_маг"] == 0)],
+            "у PLU нет магазинов": with_plu.index[with_plu["PLU_маг"] == 0],
+            "у PLU нет WD, взвешенного TDP не будет": with_plu.index[with_plu["PLU_WD"] == 0],
+            "итоги категории без продаж PLU, к календарю куба не привяжутся": out.index[(out["PLU"] == 0) & (out["итогов"] > 0)]}
+    for what, ds in gaps.items():
+        if len(ds):
+            log(f"  ! {what}: {dates(list(ds))}")
+            if out.index[-1] in ds:
+                alerts.append(f"[{name}] последний период {out.index[-1]:%d.%m.%Y}: {what}. Так в файле выгрузки. "
+                              f"Если в клике эти данные есть, выгрузи заново и сверь путь файла выше с OUT в x5_export.py")
+>>>>
+
+======== x5_build.py, 5 из 7. список предупреждений рядом со списком report
+
+НАЙТИ:
+<<<<
+report = []
+>>>>
+
+ЗАМЕНИТЬ НА:
+<<<<
+report = []
+alerts = []   # что не так с последним периодом: печатается в самом конце, чтобы не потерялось
+>>>>
+
+======== x5_build.py, 6 из 7. main становится build
+
+НАЙТИ:
+<<<<
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+>>>>
+
+ЗАМЕНИТЬ НА:
+<<<<
+def build():
+    OUT.mkdir(parents=True, exist_ok=True)
+>>>>
+
+======== x5_build.py, 7 из 7. конец build и новый main: отчёт сборки пишется при любом исходе, предупреждения по последнему периоду в самом конце
+
+НАЙТИ:
+<<<<
+    (OUT / "build_report.txt").write_text("\n".join(report), encoding="utf-8")
+    print(f"\nГотово. Таблицы и build_report.txt лежат в {OUT}")
+>>>>
+
+ЗАМЕНИТЬ НА:
+<<<<
+    log(f"\nГотово. Файлы куба записаны в {OUT.resolve()}. В кубе: Данные -> Обновить всё")
+
+
+def main():
+    """build_report.txt пишется при любом исходе: после остановки он описывает этот запуск, а не прошлый."""
+    try:
+        build()
+    except SystemExit as stop:
+        log(f"\n{stop}\nСборка остановлена. Файлы куба НЕ обновлены: в кубе остаются данные прошлой сборки.")
+        raise SystemExit(1)
+    except Exception as e:
+        log(f"\nСборка упала: {type(e).__name__}: {e}\nФайлы куба НЕ обновлены: в кубе остаются данные прошлой сборки.")
+        raise
+    finally:
+        if alerts:
+            log("\nВНИМАНИЕ")
+            for a in alerts:
+                log("  " + a)
+        OUT.mkdir(parents=True, exist_ok=True)
+        (OUT / "build_report.txt").write_text("\n".join(report), encoding="utf-8")
+        print(f"Отчёт сборки: {(OUT / 'build_report.txt').resolve()}")
+>>>>
