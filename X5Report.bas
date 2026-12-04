@@ -1,7 +1,7 @@
 Attribute VB_Name = "X5Report"
 '==============================================================================
 '  X5 Dialog: сборщик отчёта на модели куба
-'  Версия 0.12.1, месячный куб. Листы: Master (оглавление), 001 (обзор категорий),
+'  Версия 0.12.2, месячный куб. Листы: Master (оглавление), 001 (обзор категорий),
 '  002 (сети и регионы), 003 (сегменты: вид упаковки, внешние параметры, вес),
 '  004 (производители), 005 (бренды и линии), 006 (промо), 007 (продажи по картам лояльности),
 '  008 (ABC и XYZ), 009 (резюме), «Глоссарий» и «Проверка».
@@ -859,7 +859,7 @@ Private Sub BuildMeasures()
     AddM "TDP", DM("", DTdpWin() & " * 100"), fDec1, _
          "Пункты дистрибуции: сколько SKU в среднем продаётся в магазине, умноженное на 100.", _
          "Для каждого месяца: сумма магазинов с продажами SKU / магазины с продажами ПБП (таблица итогов X5). " & _
-         "Среднее по месяцам окна, где в итогах X5 есть магазины, * 100."
+         "Среднее по месяцам окна, где в кубе есть магазины группы, * 100."
     AddM "Изм. TDP, п.", DM("VAR vA = " & DTdpWin() & " VAR vB = " & DTdpCmp(), _
                             "IF(NOT(ISBLANK(vA)) && NOT(ISBLANK(vB)), (vA - vB) * 100)"), fDec1, _
          "Изменение TDP к периоду сравнения в пунктах.", _
@@ -878,7 +878,7 @@ Private Sub BuildMeasures()
          "засчитался бы несколько раз, уникальных магазинов бренда в данных X5 нет."
     AddM "Магазины X5", DM("", DAvgWin(DGrpStoreM())), fInt, _
          "Магазины X5 с продажами товаров группы в среднем за месяц окна. Фильтры продукта на них не действуют.", _
-         "Среднее по месяцам окна TOTAL_Магазины из итогов X5 (таблица «Категория»). Месяцы без магазинов в итогах X5 " & _
+         "Среднее по месяцам окна TOTAL_Магазины из итогов X5 (таблица «Категория» в кубе). Месяцы без магазинов в ней " & _
          "пропускаются."
     AddM "Изм. магазинов X5, %", DM("VAR vA = " & DAvgWin(DGrpStoreM()) & " VAR vB = " & DAvgCmp(DGrpStoreM()), _
                                     "IF(vA > 0 && vB > 0, DIVIDE(vA, vB) - 1)"), fPct1, _
@@ -915,7 +915,7 @@ Private Sub BuildMeasures()
          "Часть изменения продаж за счёт продаж в штуках на пункт TDP (спрос на точку).", _
          "L * ln((шт / TDP) / (шт / TDP) сравнения)."
     AddM "Вклад штук, руб", DM(dec, "IF(vOk && NOT(vTok), vL * LN(vQ1 / vQ0))"), fDec0, _
-         "Полка и спрос вместе, когда их не разделить: в итогах X5 нет магазинов ни за один месяц окна или сравнения.", _
+         "Полка и спрос вместе, когда их не разделить: в кубе нет магазинов группы ни за один месяц окна или сравнения.", _
          "L * ln(шт / шт сравнения). Есть только вместо вкладов полки и спроса."
     AddM "Вклад веса упаковки, руб", DM(dec, "IF(vOk, vL * LN((vK1 / vQ1) / (vK0 / vQ0)))"), fDec0, _
          "Часть изменения продаж за счёт среднего веса штуки.", _
@@ -993,7 +993,8 @@ Private Sub BuildMeasures()
     ' клетки матриц листа ABC и XYZ: класс зашит в меру, по паре мер (число SKU и доля продаж) на клетку и итоги
     For Each ka In Array("A", "B", "C", "")
         For Each kx In Array("X", "Y", "Z", "")
-            AbcCellMeasures uT, CStr(ka), CStr(kx)
+            AbcCellMeasures uT, CStr(ka), CStr(kx), False
+            AbcCellMeasures uT, CStr(ka), CStr(kx), True
         Next
     Next
     AddM "_SKU Маревен", DM(one, "IF(vOne && CALCULATE(COUNTROWS('Продукты'), KEEPFILTERS('Продукты'[" & COL_PROD & "] = """ & _
@@ -1052,7 +1053,7 @@ Private Sub BuildMeasures()
                    "RETURN CONCATENATEX(vM, SWITCH(MONTH('Календарь'[НачалоПериода]), 1, ""Jan"", 2, ""Feb"", 3, ""Mar"", " & _
                    "4, ""Apr"", 5, ""May"", 6, ""Jun"", 7, ""Jul"", 8, ""Aug"", 9, ""Sep"", 10, ""Oct"", 11, ""Nov"", ""Dec"") " & _
                    "& "" "" & YEAR('Календарь'[НачалоПериода]), "", "")", fGen, _
-         "Месяцы за 36 месяцев по месяц в фильтре, где есть продажи, но в итогах X5 нет магазинов: для них TDP не считается.", _
+         "Месяцы за 36 месяцев по месяц в фильтре, где есть продажи, но в кубе нет магазинов группы: для них TDP не считается.", _
          "", True
 
     WriteLog "Меры отчёта созданы: " & mName.Count & ". Всего мер в модели: " & wb.Model.ModelMeasures.Count
@@ -1062,22 +1063,26 @@ End Sub
 ' журнал покажет текст ошибки движка, а не пустые ячейки на листах. Запрос идёт без срезов, по всей модели.
 ' Сборку проверка не останавливает
 Private Sub ProbeMeasures()
-    Dim cn As Object, k As Variant, v As String, t As String, ok As Boolean, msg As String, bad As Long, cls As String
+    Dim ado As Object, k As Variant, v As String, t As String, ok As Boolean, msg As String, bad As Long, cls As String
+    Dim nAll As Double, nOwn As Double
     On Error Resume Next
-    Set cn = wb.Model.DataModelConnection.ModelConnection.ADOConnection
-    If Not cn Is Nothing Then
-        If cn.State = 0 Then cn.Open
+    Set ado = wb.Model.DataModelConnection.ModelConnection.ADOConnection
+    If Not ado Is Nothing Then
+        If ado.State = 0 Then ado.Open
     End If
-    If cn Is Nothing Or Err.Number <> 0 Then
+    If ado Is Nothing Or Err.Number <> 0 Then
         WriteLog "Проверка мер запросом к модели не запустилась: " & Err.Description
         Exit Sub
     End If
     On Error GoTo 0
     ' клетки матрицы листа ABC и XYZ
-    For Each k In Array(AbcKey("SKU", "", ""), AbcKey("SKU", "A", ""), AbcKey("SKU", "", "X"), AbcKey("доля", "A", "X"))
-        v = DaxValue(cn, "EVALUATE ROW(""v"", [" & MN(CStr(k)) & "])", ok)
+    For Each k In Array(AbcKey("SKU", "", "", False), AbcKey("SKU", "A", "", False), AbcKey("SKU", "", "X", False), _
+                        AbcKey("доля", "A", "X", False), AbcKey("SKU", "", "", True), AbcKey("SKU", "A", "", True))
+        v = DaxValue(ado, "EVALUATE ROW(""v"", [" & MN(CStr(k)) & "])", ok)
         If ok Then
             msg = msg & "; " & k & " = " & IIf(Len(v) > 0, v, "пусто")
+            If k = AbcKey("SKU", "", "", False) Then nAll = Val(v)
+            If k = AbcKey("SKU", "", "", True) Then nOwn = Val(v)
         Else
             bad = bad + 1
             Warn "Мера «" & MN(CStr(k)) & "» не считается в этом Excel: " & v
@@ -1087,7 +1092,7 @@ Private Sub ProbeMeasures()
     t = "TOPN(1, VALUES('Продукты'[" & COL_SKU & "]), [" & MN("Продажи за MAT") & "])"
     For Each k In Array("Класс ABC", "Класс XYZ", "Накопленная доля за MAT", "Коэф. вариации за MAT", _
                         "Месяцев с продажами за MAT", "_SKU Маревен")
-        v = DaxValue(cn, "EVALUATE ROW(""v"", CALCULATE([" & MN(CStr(k)) & "], " & t & "))", ok)
+        v = DaxValue(ado, "EVALUATE ROW(""v"", CALCULATE([" & MN(CStr(k)) & "], " & t & "))", ok)
         If ok Then
             msg = msg & "; " & k & " у лидера = " & IIf(Len(v) > 0, v, "пусто")
             If k = "Класс ABC" Then cls = v
@@ -1097,16 +1102,19 @@ Private Sub ProbeMeasures()
         End If
     Next
     If Len(cls) > 0 And cls <> "A" Then Warn "У самого продаваемого SKU класс ABC «" & cls & "», ожидался A"
+    ' SKU Маревен должно быть больше нуля и меньше, чем SKU всей модели: иначе матрица Маревен считается неверно
+    If nAll > 0 And (nOwn <= 0 Or nOwn >= nAll) Then Warn "Матрица Маревен на листе «" & SH_ABC & "»: SKU Маревен " & nOwn & _
+                                                          " при " & nAll & " SKU в модели, так быть не должно"
     WriteLog "Проверка мер запросом к модели (без срезов, вся модель): " & IIf(bad = 0, "ошибок нет", "ошибок " & bad) & msg
 End Sub
 
 ' Первое значение ответа на DAX-запрос; при ошибке ok = False и текст ошибки движка
-Private Function DaxValue(ByVal cn As Object, ByVal q As String, ByRef ok As Boolean) As String
+Private Function DaxValue(ByVal ado As Object, ByVal qry As String, ByRef ok As Boolean) As String
     Dim rs As Object
     ok = False
     On Error GoTo Bad
     Set rs = CreateObject("ADODB.Recordset")
-    rs.Open q, cn
+    rs.Open qry, ado
     If rs.EOF Then DaxValue = "" Else DaxValue = CStr(rs.Fields(0).Value & "")
     rs.Close
     ok = True
@@ -1248,15 +1256,18 @@ Private Function XyzCls(ByVal cv As String) As String
     XyzCls = "IF(" & cv & " * 10 <= 1, ""X"", IF(" & cv & " * 4 <= 1, ""Y"", ""Z""))"
 End Function
 
-' Ключ меры клетки: kind SKU или доля, a - A, B, C или пусто, x - X, Y, Z или пусто (пусто - итог по классу)
-Private Function AbcKey(ByVal kind As String, ByVal a As String, ByVal x As String) As String
-    AbcKey = "_ABC " & kind & IIf(Len(a & x) > 0, " " & a & x, "")
+' Ключ меры клетки: kind SKU или доля, a - A, B, C или пусто, x - X, Y, Z или пусто (пусто - итог по классу),
+' own - мера матрицы Маревен
+Private Function AbcKey(ByVal kind As String, ByVal a As String, ByVal x As String, ByVal forOwn As Boolean) As String
+    AbcKey = "_ABC " & IIf(forOwn, "Маревен ", "") & kind & IIf(Len(a & x) > 0, " " & a & x, "")
 End Function
 
 ' Пара мер клетки матрицы ABC/XYZ. Таблицы классов в модели не нужны: член чужой таблицы в CUBEVALUE
-' русский Excel не нашёл (сборка 0.12), а мера с классом внутри считается как любая другая
-Private Sub AbcCellMeasures(ByVal uT As String, ByVal a As String, ByVal x As String)
-    Dim cols As String, cond As String, v As String, lst As Boolean
+' русский Excel не нашёл (сборка 0.12), а мера с классом внутри считается как любая другая.
+' own: SKU Маревен отбираются в самой мере, как в остальных мерах Маревен (KEEPFILTERS по производителю):
+' член производителя в CUBEVALUE в сборке 0.12.1 матрицу Маревен не заполнил
+Private Sub AbcCellMeasures(ByVal uT As String, ByVal a As String, ByVal x As String, ByVal forOwn As Boolean)
+    Dim cols As String, cond As String, v As String, sel As String, lst As Boolean
     If Len(a) > 0 Then
         cols = ", ""@a"", VAR vMs = [@s] VAR vB = SUMX(FILTER(vT, [@s] >= vMs), [@s]) - vMs RETURN " & AbcCls("vB")
         cond = "[@a] = """ & a & """"
@@ -1265,18 +1276,29 @@ Private Sub AbcCellMeasures(ByVal uT As String, ByVal a As String, ByVal x As St
         cols = cols & ", ""@x"", " & XyzCls("[@cv]")
         cond = cond & IIf(Len(cond) > 0, " && ", "") & "[@x] = """ & x & """"
     End If
+    sel = "VALUES('Продукты'[" & COL_SKU & "])"
+    If forOwn Then sel = "CALCULATETABLE(" & sel & ", KEEPFILTERS('Продукты'[" & COL_PROD & "] = """ & OWN & """))"
     v = "VAR vT = " & DAbcT(uT, Len(x) > 0) & " VAR vTot = SUMX(vT, [@s]) VAR vC = " & _
         IIf(Len(cols) > 0, "ADDCOLUMNS(FILTER(vT, [@s] > 0)" & cols & ")", "FILTER(vT, [@s] > 0)") & _
-        " VAR vSel = VALUES('Продукты'[" & COL_SKU & "]) VAR vIn = FILTER(vC, CONTAINS(vSel, 'Продукты'[" & COL_SKU & _
+        " VAR vSel = " & sel & " VAR vIn = FILTER(vC, CONTAINS(vSel, 'Продукты'[" & COL_SKU & _
         "], 'Продукты'[" & COL_SKU & "])) VAR vCell = " & IIf(Len(cond) > 0, "FILTER(vIn, " & cond & ")", "vIn")
     lst = (a = "A" And x = "X")
-    AddM AbcKey("SKU", a, x), DM(v, "COUNTROWS(vCell) + 0"), fInt, _
-         "Число SKU с продажами за MAT в клетке матрицы листа ABC и XYZ. В имени меры класс: AX, B, Z и так далее, " & _
-         "без букв - все SKU. Таких мер 16: девять клеток и итоги.", _
-         "Классы по всей выбранной категории; считаются SKU, попавшие в текущий фильтр продукта.", True, lst
-    AddM AbcKey("доля", a, x), DM(v, "DIVIDE(SUMX(vCell, [@s]), SUMX(vIn, [@s]))"), fPct1, _
-         "Доля продаж за MAT у SKU клетки матрицы, тоже 16 мер.", _
-         "Продажи SKU клетки / продажи всех SKU в текущем фильтре продукта (у Маревен - от продаж Маревен).", True, lst
+    If forOwn Then
+        AddM AbcKey("SKU", a, x, True), DM(v, "COUNTROWS(vCell) + 0"), fInt, _
+             "Число SKU Маревен с продажами за MAT в клетке матрицы Маревен; 16 мер, как у категории.", _
+             "Классы по всей выбранной категории; SKU Маревен отбираются в мере по производителю.", True, lst
+        AddM AbcKey("доля", a, x, True), DM(v, "DIVIDE(SUMX(vCell, [@s]), SUMX(vIn, [@s]))"), fPct1, _
+             "Доля продаж Маревен за MAT у SKU Маревен клетки матрицы; 16 мер.", _
+             "Продажи SKU Маревен клетки / продажи всех SKU Маревен категории.", True, lst
+    Else
+        AddM AbcKey("SKU", a, x, False), DM(v, "COUNTROWS(vCell) + 0"), fInt, _
+             "Число SKU с продажами за MAT в клетке матрицы листа ABC и XYZ. В имени меры класс: AX, B, Z и так далее, " & _
+             "без букв - все SKU. Таких мер 16: девять клеток и итоги.", _
+             "Классы по всей выбранной категории; считаются SKU, попавшие в текущий фильтр продукта.", True, lst
+        AddM AbcKey("доля", a, x, False), DM(v, "DIVIDE(SUMX(vCell, [@s]), SUMX(vIn, [@s]))"), fPct1, _
+             "Доля продаж за MAT у SKU клетки матрицы, тоже 16 мер.", _
+             "Продажи SKU клетки / продажи всех SKU в текущем фильтре продукта.", True, lst
+    End If
 End Sub
 
 ' Месяц с данными рынка: у всей группы есть продажи в выбранных сетях и регионах
@@ -1531,7 +1553,7 @@ End Sub
 ' поэтому срезы высокие и в один столбец. Срезы общие для книги: выбор на одном листе действует на всех.
 Private Sub AddSlicerBand(ByVal ws As Object, ByVal key As String)
     Dim x0 As Double, y0 As Double, wAll As Double, g As Double, w As Double, x As Double
-    Dim px As Double, pw As Double, i As Long, cn As Variant, cols As Variant, caps As Variant
+    Dim px As Double, pw As Double, i As Long, cacheNames As Variant, cols As Variant, caps As Variant
     x0 = ws.Range("B8").Left
     y0 = ws.Range("B8").Top + 2
     wAll = ws.Range("B8:O8").Width
@@ -1557,11 +1579,11 @@ Private Sub AddSlicerBand(ByVal ws As Object, ByVal key As String)
     PutSlicer ws, key, "srRegion", "[Регионы].[СубъектРФ].[СубъектРФ]", "Регион", y0 + 52, x, x0 + wAll - x, 100, 2
     px = ws.Range("Q8").Left
     pw = ws.Range("Q8:T8").Width
-    cn = Array("srCat", "srMfr", "srBrand", "srLine")
+    cacheNames = Array("srCat", "srMfr", "srBrand", "srLine")
     cols = Array("Категория", COL_PROD, COL_BRAND, COL_LINE)
     caps = Array("Категория", "Производитель", "Бренд", "Продуктовая линия")
     For i = 0 To 3
-        PutSlicer ws, key, CStr(cn(i)), "[Продукты].[" & cols(i) & "].[" & cols(i) & "]", CStr(caps(i)), _
+        PutSlicer ws, key, CStr(cacheNames(i)), "[Продукты].[" & cols(i) & "].[" & cols(i) & "]", CStr(caps(i)), _
                   y0 + i * 193, px, pw, 187, 1
     Next
 End Sub
@@ -1750,7 +1772,7 @@ Private Sub BuildCategories()
     ' TDP и средняя ND: если в итогах X5 нет магазинов за месяцы окна, плитка TDP так и пишет, а не стоит пустой
     TileF ws, 27, 2, 2, "TDP, пункты", "=IFERROR(IF(ISNUMBER(" & CVK("TDP", ALLP_SR) & ")," & CVK("TDP", ALLP_SR) & _
           ",""-""),""-"")", F_TDP, "=IFERROR(IF(ISNUMBER(" & CVK("TDP", ALLP_SR) & ")," & CVK("Изм. TDP, п.", ALLP_SR) & _
-          ",""нет магазинов в итогах X5 за ""&" & FxRange("отч_начало", "отч_конец") & "),"""")", F_DTDP_GOOD & ";[Red]@", 18
+          ",""в кубе нет магазинов группы за ""&" & FxRange("отч_начало", "отч_конец") & "),"""")", F_DTDP_GOOD & ";[Red]@", 18
     Tile ws, 27, 4, 4, "TDP взвешенный, пункты", "TDP взвешенный", F_TDP, "Изм. TDP взвешенного, п.", F_DTDP_GOOD
     TileF ws, 27, 8, 4, "Средняя ND на SKU", "=IFERROR(IF(ISNUMBER(" & CVK("Средняя ND на SKU", ALLP_SR) & ")," & _
           CVK("Средняя ND на SKU", ALLP_SR) & ",""-""),""-"")", F_PCT, _
@@ -1834,7 +1856,7 @@ Private Sub BuildCategories()
     MatLabels ch
     NoteText ws, "B49", "Всегда MAT к YA. Каждый столбец: MAT, который заканчивается этим месяцем, к тем же 12 месяцам " & _
                         "год назад. Столбцы: вклад факторов, линия: изменение продаж. Окно и сравнение в срезах не влияют."
-    NoteText ws, "B50", "=IF(AN5="""","""",""Нет магазинов в итогах X5 за ""&AN5&"": TDP в MAT посчитан по остальным месяцам. "")" & _
+    NoteText ws, "B50", "=IF(AN5="""","""",""В кубе нет магазинов группы за ""&AN5&"": TDP в MAT посчитан по остальным месяцам. "")" & _
                         "&IF(COUNT(AH20:AH43)>0,""Серый столбец «Штуки»: полка и спрос вместе."","""")"
 
     SectionTitle ws, "B52", "=""Продажи по месяцам, ""&отч_ед_подп&"": последние 12 месяцев, год и два года назад"""
@@ -1849,7 +1871,7 @@ Private Sub BuildCategories()
     AddSeriesRef ch, ws.Range("AJ4"), ws.Range("AJ6:AJ17"), ws.Range("AE6:AE17")
     StyleLines ch
     NoteText ws, "B69", "Линии подписаны периодами, по оси только месяц. Окно и сравнение в срезах на графики не влияют."
-    NoteText ws, "H69", "=IF(AK5="""","""",""Нет числа магазинов в итогах X5 за ""&LEFT(AK5,LEN(AK5)-2)&" & _
+    NoteText ws, "H69", "=IF(AK5="""","""",""В кубе нет магазинов группы (итоговые строки X5) за ""&LEFT(AK5,LEN(AK5)-2)&" & _
                         """: TDP за эти месяцы не считается, точек нет."")"
 
     BuildCatTable ws
@@ -1951,7 +1973,7 @@ End Sub
 ' не действует, единица действует. Классы считаются по всей выбранной категории: фильтры производителя, бренда и линии
 ' их не меняют, а только сужают сводную SKU.
 Private Sub BuildAbc()
-    Dim ws As Object, i As Long, j As Long, r As Long, k As Long, c0 As Long, own As String, m As String
+    Dim ws As Object, i As Long, j As Long, r As Long, k As Long, c0 As Long
     Dim ca As String, cx As String, d As String, ab As Variant, xy As Variant, labs As Variant, heat As Object, hc As Object
     Set ws = NewSheet(SH_ABC)
     SetGrid ws, 46
@@ -1960,22 +1982,21 @@ Private Sub BuildAbc()
                              "&""), ABC и XYZ всегда за 12 месяцев по выбранный месяц"""
     AddSlicerBand ws, "s9"
     ws.Rows("23:25").Hidden = True
-    own = ",""[Продукты].[" & COL_PROD & "].&[" & OWN & "]"""
     ab = Array("A", "B", "C")
     xy = Array("X", "Y", "Z")
 
-    ' плитки: по всей выбранной категории; класс задан в самой мере (_ABC ...), без таблиц классов в модели
+    ' плитки: по всей выбранной категории; класс и Маревен заданы в самих мерах (_ABC ...), без членов куба
     subStep = "плитки"
-    TileF ws, 19, 2, 2, "SKU с продажами за MAT", "=IFERROR(" & CVK(AbcKey("SKU", "", ""), ALL_SR) & ",""-"")", F_INT, _
-          "=IFERROR(""A: ""&" & CVK(AbcKey("SKU", "A", ""), ALL_SR) & "&"", B: ""&" & CVK(AbcKey("SKU", "B", ""), ALL_SR) & _
-          "&"", C: ""&" & CVK(AbcKey("SKU", "C", ""), ALL_SR) & ","""")", "@", 18
-    TileF ws, 19, 4, 4, "Класс A: доля SKU", "=IFERROR(" & CVK(AbcKey("SKU", "A", ""), ALL_SR) & "/" & _
-          CVK(AbcKey("SKU", "", ""), ALL_SR) & ",""-"")", F_PCT, "=IFERROR(" & CVK(AbcKey("доля", "A", ""), ALL_SR) & _
+    TileF ws, 19, 2, 2, "SKU с продажами за MAT", "=IFERROR(" & CVK(AbcKey("SKU", "", "", False), ALL_SR) & ",""-"")", F_INT, _
+          "=IFERROR(""A: ""&" & CVK(AbcKey("SKU", "A", "", False), ALL_SR) & "&"", B: ""&" & CVK(AbcKey("SKU", "B", "", False), ALL_SR) & _
+          "&"", C: ""&" & CVK(AbcKey("SKU", "C", "", False), ALL_SR) & ","""")", "@", 18
+    TileF ws, 19, 4, 4, "Класс A: доля SKU", "=IFERROR(" & CVK(AbcKey("SKU", "A", "", False), ALL_SR) & "/" & _
+          CVK(AbcKey("SKU", "", "", False), ALL_SR) & ",""-"")", F_PCT, "=IFERROR(" & CVK(AbcKey("доля", "A", "", False), ALL_SR) & _
           ","""")", F_ABC_SALES, 18
-    TileF ws, 19, 8, 4, "Класс X: стабильный спрос", "=IFERROR(" & CVK(AbcKey("SKU", "", "X"), ALL_SR) & ",""-"")", _
-          F_ABC_SKU, "=IFERROR(" & CVK(AbcKey("доля", "", "X"), ALL_SR) & ","""")", F_ABC_SHARE, 18
-    TileF ws, 19, 12, 4, "Маревен в классе A", "=IFERROR(" & CVK(AbcKey("SKU", "A", ""), ALL_SR, own) & ",""-"")", _
-          F_ABC_SKU, "=IFERROR(""из ""&" & CVK(AbcKey("SKU", "A", ""), ALL_SR) & "&"" SKU класса A в категории"","""")", _
+    TileF ws, 19, 8, 4, "Класс X: стабильный спрос", "=IFERROR(" & CVK(AbcKey("SKU", "", "X", False), ALL_SR) & ",""-"")", _
+          F_ABC_SKU, "=IFERROR(" & CVK(AbcKey("доля", "", "X", False), ALL_SR) & ","""")", F_ABC_SHARE, 18
+    TileF ws, 19, 12, 4, "Маревен в классе A", "=IFERROR(" & CVK(AbcKey("SKU", "A", "", True), ALL_SR) & ",""-"")", _
+          F_ABC_SKU, "=IFERROR(""из ""&" & CVK(AbcKey("SKU", "A", "", False), ALL_SR) & "&"" SKU класса A в категории"","""")", _
           "@", 18
 
     ' матрицы 3 на 3: доля продаж (верхняя строка пары) и число SKU (нижняя). Слева вся категория, справа Маревен
@@ -1987,7 +2008,6 @@ Private Sub BuildAbc()
     Next
     For i = 0 To 1
         c0 = IIf(i = 0, 2, 8)
-        m = IIf(i = 0, "", own)
         If i = 0 Then
             subStep = "матрица категории"
             labs = Array("A: первые 80% продаж", "B: следующие 15%", "C: остальные 5%", "Итого")
@@ -2013,8 +2033,8 @@ Private Sub BuildAbc()
             ca = IIf(r < 3, ab(IIf(r < 3, r, 0)), "")
             For j = 0 To 3
                 cx = IIf(j < 3, xy(IIf(j < 3, j, 0)), "")
-                ws.Cells(29 + 2 * r, c0 + 1 + j).Formula = "=IFERROR(" & CVK(AbcKey("доля", ca, cx), ALL_SR, m) & ","""")"
-                ws.Cells(30 + 2 * r, c0 + 1 + j).Formula = "=IFERROR(" & CVK(AbcKey("SKU", ca, cx), ALL_SR, m) & ","""")"
+                ws.Cells(29 + 2 * r, c0 + 1 + j).Formula = "=IFERROR(" & CVK(AbcKey("доля", ca, cx, i = 1), ALL_SR) & ","""")"
+                ws.Cells(30 + 2 * r, c0 + 1 + j).Formula = "=IFERROR(" & CVK(AbcKey("SKU", ca, cx, i = 1), ALL_SR) & ","""")"
             Next
             With ws.Range(ws.Cells(29 + 2 * r, c0 + 1), ws.Cells(29 + 2 * r, c0 + 4))
                 .NumberFormat = F_PCT
@@ -2666,7 +2686,7 @@ End Function
 ' в каждой строке. Скрытые SG_DRV:SG_DRV+2, строки 6-13: сегмент, первая его строка в сводной, число строк.
 Private Sub DriverSpec(ByVal sp As Collection)
     Dim b As Long, k As Long, j As Long, r As Long, piv As Long, top As Long, c1 As Long, c2 As Long
-    Dim sg As String, fi As String, cn As String, lnR As String, vR As String, nmR As String, ix As String
+    Dim sg As String, fi As String, cntRef As String, lnR As String, vR As String, nmR As String, ix As String
     Dim c As Variant, n As Variant
     c = Array(2, 4, 8, 12)
     n = Array(2, 4, 4, 4)
@@ -2689,7 +2709,7 @@ Private Sub DriverSpec(ByVal sp As Collection)
             End If
             sg = "$" & ColL(SG_DRV) & "$" & r
             fi = "$" & ColL(SG_DRV + 1) & "$" & r
-            cn = "$" & ColL(SG_DRV + 2) & "$" & r
+            cntRef = "$" & ColL(SG_DRV + 2) & "$" & r
             SpecAdd sp, ColL(SG_DRV + 1) & r, "=IF(" & sg & "="""","""",IFERROR(MATCH(" & sg & "," & nmR & ",0),""""))"
             SpecAdd sp, ColL(SG_DRV + 2) & r, "=IF(" & sg & "="""",0,COUNTIF(" & nmR & "," & sg & "))"
             c1 = c(k): c2 = c(k) + n(k) - 1
@@ -2697,12 +2717,12 @@ Private Sub DriverSpec(ByVal sp As Collection)
             For j = 1 To 3
                 ' рост: j-я строка сегмента сверху, если изменение больше нуля
                 ix = fi & "+" & (j - 1)
-                SpecAdd sp, ColL(c1) & (top + j), "=IF(OR(" & fi & "=""""," & cn & "<" & j & "),"""",IF(N(INDEX(" & vR & "," & _
+                SpecAdd sp, ColL(c1) & (top + j), "=IF(OR(" & fi & "=""""," & cntRef & "<" & j & "),"""",IF(N(INDEX(" & vR & "," & _
                                                   ix & "))>0,INDEX(" & lnR & "," & ix & "),""""))"
                 SpecAdd sp, ColL(c2) & (top + j), "=IF(" & ColL(c1) & (top + j) & "="""","""",INDEX(" & vR & "," & ix & "))"
                 ' падение: j-я строка сегмента снизу, если изменение меньше нуля
-                ix = fi & "+" & cn & "-" & j
-                SpecAdd sp, ColL(c1) & (top + 3 + j), "=IF(OR(" & fi & "=""""," & cn & "<" & j & "),"""",IF(N(INDEX(" & _
+                ix = fi & "+" & cntRef & "-" & j
+                SpecAdd sp, ColL(c1) & (top + 3 + j), "=IF(OR(" & fi & "=""""," & cntRef & "<" & j & "),"""",IF(N(INDEX(" & _
                                                       vR & "," & ix & "))<0,INDEX(" & lnR & "," & ix & "),""""))"
                 SpecAdd sp, ColL(c2) & (top + 3 + j), "=IF(" & ColL(c1) & (top + 3 + j) & "="""","""",INDEX(" & vR & "," & ix & "))"
             Next
@@ -4235,8 +4255,8 @@ Private Sub BuildGlossary()
         "Дистрибуция. ND: доля магазинов X5 с продажами SKU среди магазинов, где продаются товары группы. WD: взвешенная дистрибуция X5 (TOTAL_ВзвДистр), по сетям и регионам взвешена продажами группы. ND и WD точно считаются только у SKU: у бренда, линии и производителя - TDP (сумма ND его SKU) и TDP взвешенный (сумма WD), магазин с тремя SKU бренда засчитался бы трижды, уникальных магазинов бренда в данных X5 нет. За окно - среднее по месяцам. Магазины X5: магазины с товарами группы из итогов X5, фильтры продукта на них не действуют.", _
         "Пунктирный контур столбца на графиках за окно (листы «" & SH_PROMO & "» и «" & SH_LOYAL & "»): то же значение в периоде сравнения из среза.")
     sheetRules = Array( _
-        "Лист «" & SH_CAT & "». Графики по месяцам не зависят от окна и сравнения в срезах: продажи и TDP за последние 12 месяцев рядом с теми же месяцами год назад (у продаж и два года назад), каждая линия подписана своим периодом, по оси только месяц. Месяц, за который в итогах X5 нет числа магазинов, на графике TDP пустой, под графиком он назван. Факторы изменения продаж всегда MAT к YA за последние 2 MAT (24 месяца): каждый месяц - MAT, который им заканчивается, к тем же 12 месяцам год назад. " & _
-        "Месяц без магазинов в итогах X5: TDP в MAT считается по остальным месяцам; если магазинов нет ни за один месяц MAT или сравнения, полка и спрос идут одним серым столбцом «Штуки».", _
+        "Лист «" & SH_CAT & "». Графики по месяцам не зависят от окна и сравнения в срезах: продажи и TDP за последние 12 месяцев рядом с теми же месяцами год назад (у продаж и два года назад), каждая линия подписана своим периодом, по оси только месяц. Месяц, за который в кубе нет магазинов группы (итоговые строки X5 без PLU), на графике TDP пустой, под графиком он назван. Факторы изменения продаж всегда MAT к YA за последние 2 MAT (24 месяца): каждый месяц - MAT, который им заканчивается, к тем же 12 месяцам год назад. " & _
+        "Месяц, за который в кубе нет магазинов группы (итоговые строки X5): TDP в MAT считается по остальным месяцам; если магазинов нет ни за один месяц MAT или сравнения, полка и спрос идут одним серым столбцом «Штуки».", _
         "Как считаются факторы на листе «" & SH_CAT & "». Продажи в рублях = полка (TDP) x спрос на точку (штук на пункт TDP) x вес упаковки (кг на штуку) x цена за кг. Изменение продаж делится между множителями по тому, насколько изменился каждый: вклад фактора = изменение продаж x ln(рост фактора) / ln(рост продаж). Логарифм нужен, потому что множители перемножаются: так вклады в сумме ровно равны изменению продаж и не зависят от порядка факторов (метод LMDI). Пример: полка +10%, спрос на точку -5%, цена +15%; продажи выросли со 100 до 120,2 млн руб, вклады: полка +10,5, спрос -5,6, цена +15,3.", _
         "Лист «" & SH_GEO & "». Вклад в долю Маревен: на сколько п.п. строка изменила долю Маревен в итоге таблицы, в сумме по строкам это изменение доли. Магазины X5 и TDP по строкам: среднее за месяцы окна; изменение числа магазинов без цвета, это рост сети, а не результат категории.", _
         "Лист «" & SH_SEG & "». Сегменты из классификатора: вид упаковки, внешние параметры (консистенция бульонов, вид лапши) и интервал веса. Плитки и графики показывают 4 крупнейших вида упаковки по продажам за окно, остальные виды собраны в «Прочие». Блоки «кто двигает»: у 4 крупнейших видов упаковки и 4 крупнейших значений внешних параметров по 3 продуктовые линии с наибольшим ростом и с наибольшим падением продаж к периоду сравнения (в единицах отчёта, не в %). Сводная раскрывается до продуктовых линий и SKU.", _
@@ -4388,7 +4408,7 @@ Private Sub BuildChecks()
     ws.Range("B" & (7 + N_CHECKS)).Font.Bold = True
     ' справка о данных, в счёт проверок не идёт: месяцы, где в итогах X5 нет магазинов (для них TDP не считается)
     With ws.Range("B" & (11 + N_CHECKS))
-        .Value = "Данные X5: месяцы без магазинов в итогах X5 за 36 месяцев по последний месяц окна. TDP в них не считается."
+        .Value = "Данные куба: месяцы, за которые в кубе нет магазинов группы (итоговые строки X5), за 36 месяцев по последний месяц окна. TDP в них не считается."
         .Font.Color = C_INK2
     End With
     ws.Range("C" & (11 + N_CHECKS)).Formula = "=IFERROR(IF(" & CVK("_Нет магазинов в итогах X5", "srPeriod," & MKT_SR) & _

@@ -1,0 +1,103 @@
+Правки x5_build.py: итоги категории (магазины группы) за последний месяц
+
+Четыре замены. Каждый блок НАЙТИ встречается в файле ровно один раз.
+Копируй строки целиком, с пробелами в начале: в Python отступы важны.
+Пути и настройки в начале файла не меняются.
+
+======== 1 из 4. read_source: строка без PLU и без пометки TOTAL. Если в её клетке период × сеть × регион нет строки TOTAL, она там одна и покрывает продажи PLU, это итог категории под другой подписью: идёт в итоги. Остальные отбрасываются, как раньше
+
+НАЙТИ:
+<<<<
+    df.loc[df["ГруппаТоваров"].str.upper() == "TOTAL", "PLU"] = ""     # у итогов PLU то пустой, то «0»
+    orphans = (df["ГруппаТоваров"].str.upper() != "TOTAL") & df["PLU"].isin(["", "0"])
+    if orphans.any():
+        log(f"  ! строк без PLU, которые не TOTAL: {int(orphans.sum())} (отброшены)")
+        df = df[~orphans]
+    df["ЭтоИтог"] = df["PLU"] == ""
+>>>>
+
+ЗАМЕНИТЬ НА:
+<<<<
+    total = df["ГруппаТоваров"].str.upper() == "TOTAL"
+    df.loc[total, "PLU"] = ""                                          # у итогов PLU то пустой, то «0»
+    orphans = ~total & df["PLU"].isin(["", "0"])
+    if orphans.any():
+        # Строка без PLU и без пометки TOTAL. Если в её клетке период × сеть × регион нет строки TOTAL, она там одна
+        # и покрывает продажи PLU клетки, это итог категории, подписанный иначе: он идёт в итоги. Остальные отбрасываются
+        o = df[orphans]
+        at = pd.MultiIndex.from_frame(o[CELL])
+        plu_rub = df[~total & ~orphans].groupby(CELL)["TOTAL_Руб"].sum()
+        ok = (~at.isin(pd.MultiIndex.from_frame(df.loc[total, CELL])) & ~o.duplicated(CELL, keep=False).to_numpy()
+              & (o["TOTAL_Руб"].to_numpy() >= 0.995 * plu_rub.reindex(at).fillna(0).to_numpy()))
+        rescue = pd.Series(False, index=df.index)
+        rescue[o.index[ok]] = True
+        if rescue.any():
+            labels = df.loc[rescue, "ГруппаТоваров"].replace("", "(пусто)").value_counts()
+            starts = df.loc[rescue, "НачалоПериода"].value_counts().sort_index()
+            log(f"  ! строк без PLU с группой не TOTAL, взятых как итог категории (в их клетках строки TOTAL нет): "
+                f"{int(rescue.sum())}; группа: {', '.join(f'{g} ({n})' for g, n in labels.items())}; "
+                f"периоды: {', '.join(f'{d:%d.%m.%Y} ({n})' for d, n in starts.items())}")
+            df.loc[rescue, "PLU"] = ""
+        drop = orphans & ~rescue
+        if drop.any():
+            log(f"  ! строк без PLU, которые не TOTAL и не похожи на итог категории: {int(drop.sum())} (отброшены)")
+            df = df[~drop]
+    df["ЭтоИтог"] = df["PLU"] == ""
+>>>>
+
+======== 2 из 4. load_contour: итог категории загружен в клик дважды. Отчёт берёт из итогов только магазины группы, поэтому оставляется строка, где они есть (раньше: ближайшая к сумме PLU, даже без магазинов)
+
+НАЙТИ:
+<<<<
+        t["Отклонение"] = (t["TOTAL_Руб"] - t["СуммаPLU"]).abs()
+        worse = t.sort_values("Отклонение").duplicated(CELL, keep="first")
+>>>>
+
+ЗАМЕНИТЬ НА:
+<<<<
+        t["Отклонение"] = (t["TOTAL_Руб"] - t["СуммаPLU"]).abs()
+        t["БезМагазинов"] = ~(t["TOTAL_Магазины"] > 0)   # отчёт берёт из итогов магазины группы (ND, TDP)
+        worse = t.sort_values(["БезМагазинов", "Отклонение"]).duplicated(CELL, keep="first")
+>>>>
+
+======== 3 из 4. load_contour: подпись в отчёте сборки к правке 2
+
+НАЙТИ:
+<<<<
+                f"оставлен ближайший к ней")
+>>>>
+
+ЗАМЕНИТЬ НА:
+<<<<
+                f"оставлен {'тот, где есть магазины' if g['БезМагазинов'].any() and not g['БезМагазинов'].all() else 'ближайший к ней'}")
+>>>>
+
+======== 4 из 4. load_contour: проверка итогов по периодам. В build_report.txt появятся строки про периоды без итогов, без магазинов и строка «итоги категории за последний период»
+
+НАЙТИ:
+<<<<
+    # Баланс: сумма PLU против строки TOTAL в каждой клетке период × сеть × регион
+>>>>
+
+ЗАМЕНИТЬ НА:
+<<<<
+    # Итоги категории по периодам. Без них у периода нет магазинов группы: ND и TDP за него в отчёте не посчитаются
+    per_fact = fact.groupby("НачалоПериода").size()
+    per_cat = cat.groupby("НачалоПериода")["TOTAL_Магазины"].agg(строк="size", сМагазинами=lambda v: int((v > 0).sum()))
+    dates = lambda ds: ", ".join(f"{d:%d.%m.%Y}" for d in ds[:12]) + (f" и ещё {len(ds) - 12}" if len(ds) > 12 else "")
+    no_total = [d for d in per_fact.index if d not in per_cat.index]
+    no_stores = [d for d in per_cat.index if d in per_fact.index and per_cat.loc[d, "сМагазинами"] == 0]
+    extra = [d for d in per_cat.index if d not in per_fact.index]
+    if no_total:
+        log(f"  ! периоды с продажами, но без итогов категории (TOTAL): {dates(no_total)}. "
+            f"Магазинов группы, ND и TDP за них не будет: проверь итоговые строки в клике")
+    if no_stores:
+        log(f"  ! периоды, где в итогах категории нет магазинов: {dates(no_stores)}. ND и TDP за них не посчитаются")
+    if extra:
+        log(f"  ! итоги категории за периоды без продаж PLU: {dates(extra)}. В календаре куба их нет, к месяцам они не привяжутся")
+    last = per_fact.index.max()
+    got = per_cat.reindex([last]).fillna(0).iloc[0]
+    log(f"  итоги категории за последний период {last:%d.%m.%Y}: строк {int(got['строк'])}, с магазинами {int(got['сМагазинами'])}")
+
+    # Баланс: сумма PLU против строки TOTAL в каждой клетке период × сеть × регион
+>>>>
