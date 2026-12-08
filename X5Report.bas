@@ -1,7 +1,7 @@
 Attribute VB_Name = "X5Report"
 '==============================================================================
 '  X5 Dialog: сборщик отчёта на модели куба
-'  Версия 0.12.6, месячный куб. Листы: Master (оглавление), 001 (обзор категорий),
+'  Версия 0.12.7, месячный куб. Листы: Master (оглавление), 001 (обзор категорий),
 '  002 (сети и регионы), 003 (сегменты: вид упаковки, внешние параметры, вес),
 '  004 (производители), 005 (бренды и линии), 006 (промо), 007 (продажи по картам лояльности),
 '  008 (ABC и XYZ), 009 (резюме), «Глоссарий» и «Проверка».
@@ -2979,7 +2979,7 @@ End Function
 ' строки сводной с этим изменением. Одно и то же изменение у нескольких линий: берётся следующая по порядку
 ' строка, столько раз, сколько это значение уже показано выше в той же тройке.
 Private Sub DrvCell(ByVal sp As Collection, ByVal c1 As Long, ByVal c2 As Long, ByVal r0 As Long, ByVal j As Long, _
-                    ByVal fn As Long, ByVal sgn As String, ByVal sg As String, ByVal nmR As String, ByVal lnR As String, _
+                    ByVal aggFn As Long, ByVal cmpOp As String, ByVal sg As String, ByVal nmR As String, ByVal lnR As String, _
                     ByVal vR As String)
     Dim v As String, occ As String, i As Long
     v = ColL(c2) & (r0 + j - 1)
@@ -2987,8 +2987,8 @@ Private Sub DrvCell(ByVal sp As Collection, ByVal c1 As Long, ByVal c2 As Long, 
     For i = 1 To j - 1
         occ = occ & "+(" & ColL(c2) & (r0 + i - 1) & "=" & v & ")"
     Next
-    SpecAdd sp, v, "=IF(" & sg & "="""","""",IFERROR(AGGREGATE(" & fn & ",6," & vR & "/((" & nmR & "=" & sg & ")*(" & _
-                   vR & sgn & "))," & j & "),""""))"
+    SpecAdd sp, v, "=IF(" & sg & "="""","""",IFERROR(AGGREGATE(" & aggFn & ",6," & vR & "/((" & nmR & "=" & sg & ")*(" & _
+                   vR & cmpOp & "))," & j & "),""""))"
     SpecAdd sp, ColL(c1) & (r0 + j - 1), "=IF(" & v & "="""","""",IFERROR(INDEX(" & lnR & ",AGGREGATE(15,6,(ROW(" & vR & _
                    ")-6)/((" & nmR & "=" & sg & ")*(" & vR & "=" & v & "))," & occ & ")),""""))"
 End Sub
