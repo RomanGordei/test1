@@ -1,7 +1,7 @@
 Attribute VB_Name = "X5Report"
 '==============================================================================
 '  X5 Dialog: сборщик отчёта на модели куба
-'  Версия 0.12.5, месячный куб. Листы: Master (оглавление), 001 (обзор категорий),
+'  Версия 0.12.6, месячный куб. Листы: Master (оглавление), 001 (обзор категорий),
 '  002 (сети и регионы), 003 (сегменты: вид упаковки, внешние параметры, вес),
 '  004 (производители), 005 (бренды и линии), 006 (промо), 007 (продажи по картам лояльности),
 '  008 (ABC и XYZ), 009 (резюме), «Глоссарий» и «Проверка».
@@ -47,7 +47,7 @@ Private Const CACHES_MKT As String = "srPeriod srWindow srCompare srUnit srNet s
 Private Const CACHES_PROD As String = "srMfr srBrand srLine"
 Private Const CACHES As String = "srPeriod srWindow srCompare srUnit srNet srFO srRegion srCat srMfr srBrand srLine"
 Private Const NAME_PFX As String = "отч_"                         ' имена служебных ячеек отчёта
-Private Const N_CHECKS As Long = 17
+Private Const N_CHECKS As Long = 19
 Private Const N_CAT_ROWS As Long = 20                            ' строк категорий в таблице листа 001
 Private Const CAT_TOP As Long = 72                               ' лист 001: заголовок таблицы категорий
 Private Const OLD_PSEG As String = "Ценовой_сегмент"             ' таблица версии 0.3, сборщик её удаляет
@@ -95,8 +95,11 @@ Private Const PC_MON As Long = 106              ' DB:DK доли за 12 месяцев, год 
 Private Const SG_DRV_PACK As Long = 110         ' DF:DH лист 003: сводная «вид упаковки - продуктовая линия»
 Private Const SG_DRV_PRM As Long = 114          ' DJ:DL сводная «внешние параметры - продуктовая линия»
 Private Const SG_PRM_TOP As Long = 118          ' DN:DO внешние параметры по продажам
-Private Const SG_DRV As Long = 121              ' DQ:DS сегменты блоков «кто двигает»: имя, первая строка, строк
+Private Const SG_DRV As Long = 121              ' DQ:DS сегменты блоков «кто двигает»: имя, число растущих и падающих линий
 Private Const DRV_TOP As Long = 49              ' лист 003: шапка первого блока «кто двигает», второго на 10 ниже
+' Сводные «сегмент - линия» блоков «кто двигает» перечисляют все сегменты и все линии (сотни строк), поэтому
+' читаются до своей границы, а не до HLP_LAST. Длиннее - замечание в журнале и расхождение в проверках 18-19.
+Private Const DRV_LAST As Long = 10006
 Private Const PC_GH As Long = 121               ' DQ:DX контуры периода сравнения: производители DQ:DR, сети DT:DX
 ' Сводные листов 004-007 с раскрытием до SKU: набор столбцов
 Private Const DR_MAIN As Long = 0               ' 004 и 005: продажи, доли, вклад, цены, промо, SKU
@@ -2924,23 +2927,25 @@ End Function
 ' Плитки листа 003: доля 4 крупнейших видов упаковки в продажах и доля Маревен в каждом
 ' Блоки «кто двигает» листа 003: для 4 крупнейших видов упаковки (как на плитках) и 4 крупнейших значений
 ' внешних параметров по 3 продуктовые линии с наибольшим ростом и с наибольшим падением продаж к сравнению.
-' Источник - скрытые сводные «сегмент - линия»: линии внутри сегмента по убыванию изменения, подпись сегмента
-' в каждой строке. Скрытые SG_DRV:SG_DRV+2, строки 6-13: сегмент, первая его строка в сводной, число строк.
+' Источник - скрытые сводные «сегмент - линия» (подпись сегмента в каждой строке), строки 7-DRV_LAST. Линии
+' отбираются по значению изменения среди строк своего сегмента, а не по месту в сводной: порядок сегментов и
+' линий и строки итогов на результат не влияют. При равных изменениях раньше идёт линия выше в сводной.
+' Скрытые SG_DRV:SG_DRV+2, строки 6-13: сегмент, число растущих и число падающих линий (для справки).
 Private Sub DriverSpec(ByVal sp As Collection)
     Dim b As Long, k As Long, j As Long, r As Long, piv As Long, top As Long, c1 As Long, c2 As Long
-    Dim sg As String, fi As String, cntRef As String, lnR As String, vR As String, nmR As String, ix As String
+    Dim sg As String, lnR As String, vR As String, nmR As String
     Dim c As Variant, n As Variant
     c = Array(2, 4, 8, 12)
     n = Array(2, 4, 4, 4)
     SpecAdd sp, ColL(SG_DRV) & "5", "Сегмент"
-    SpecAdd sp, ColL(SG_DRV + 1) & "5", "Первая строка"
-    SpecAdd sp, ColL(SG_DRV + 2) & "5", "Строк"
+    SpecAdd sp, ColL(SG_DRV + 1) & "5", "Растущих линий"
+    SpecAdd sp, ColL(SG_DRV + 2) & "5", "Падающих линий"
     For b = 0 To 1
         piv = IIf(b = 0, SG_DRV_PACK, SG_DRV_PRM)
         top = DRV_TOP + 10 * b
-        nmR = "$" & ColL(piv) & "$7:$" & ColL(piv) & "$" & HLP_LAST
-        lnR = "$" & ColL(piv + 1) & "$7:$" & ColL(piv + 1) & "$" & HLP_LAST
-        vR = "$" & ColL(piv + 2) & "$7:$" & ColL(piv + 2) & "$" & HLP_LAST
+        nmR = DrvCol(piv)
+        lnR = DrvCol(piv + 1)
+        vR = DrvCol(piv + 2)
         For k = 0 To 3
             r = 6 + 4 * b + k
             If b = 0 Then
@@ -2950,32 +2955,49 @@ Private Sub DriverSpec(ByVal sp As Collection)
                                              "$" & ColL(SG_PRM_TOP) & "$" & (7 + k) & ")"
             End If
             sg = "$" & ColL(SG_DRV) & "$" & r
-            fi = "$" & ColL(SG_DRV + 1) & "$" & r
-            cntRef = "$" & ColL(SG_DRV + 2) & "$" & r
-            SpecAdd sp, ColL(SG_DRV + 1) & r, "=IF(" & sg & "="""","""",IFERROR(MATCH(" & sg & "," & nmR & ",0),""""))"
-            SpecAdd sp, ColL(SG_DRV + 2) & r, "=IF(" & sg & "="""",0,COUNTIF(" & nmR & "," & sg & "))"
+            SpecAdd sp, ColL(SG_DRV + 1) & r, "=IF(" & sg & "="""",0,COUNTIFS(" & nmR & "," & sg & "," & vR & ","">0""))"
+            SpecAdd sp, ColL(SG_DRV + 2) & r, "=IF(" & sg & "="""",0,COUNTIFS(" & nmR & "," & sg & "," & vR & ",""<0""))"
             c1 = c(k): c2 = c(k) + n(k) - 1
             SpecAdd sp, ColL(c1) & top, "=IF(" & sg & "="""",""""," & sg & "&"":"")"
             For j = 1 To 3
-                ' рост: j-я строка сегмента сверху, если изменение больше нуля
-                ix = fi & "+" & (j - 1)
-                SpecAdd sp, ColL(c1) & (top + j), "=IF(OR(" & fi & "=""""," & cntRef & "<" & j & "),"""",IF(N(INDEX(" & vR & "," & _
-                                                  ix & "))>0,INDEX(" & lnR & "," & ix & "),""""))"
-                SpecAdd sp, ColL(c2) & (top + j), "=IF(" & ColL(c1) & (top + j) & "="""","""",INDEX(" & vR & "," & ix & "))"
-                ' падение: j-я строка сегмента снизу, если изменение меньше нуля
-                ix = fi & "+" & cntRef & "-" & j
-                SpecAdd sp, ColL(c1) & (top + 3 + j), "=IF(OR(" & fi & "=""""," & cntRef & "<" & j & "),"""",IF(N(INDEX(" & _
-                                                      vR & "," & ix & "))<0,INDEX(" & lnR & "," & ix & "),""""))"
-                SpecAdd sp, ColL(c2) & (top + 3 + j), "=IF(" & ColL(c1) & (top + 3 + j) & "="""","""",INDEX(" & vR & "," & ix & "))"
+                ' рост: j-е по величине положительное изменение сегмента, с наибольшего
+                DrvCell sp, c1, c2, top + 1, j, 14, ">0", sg, nmR, lnR, vR
+                ' падение: j-е по величине отрицательное, с наибольшего падения
+                DrvCell sp, c1, c2, top + 4, j, 15, "<0", sg, nmR, lnR, vR
             Next
         Next
     Next
 End Sub
 
-' Скрытая сводная «сегмент - продуктовая линия» с изменением продаж в единице отчёта; линии внутри сегмента
-' по убыванию изменения, подпись сегмента повторяется в каждой строке
+' Столбец скрытой сводной «сегмент - линия», строки 7-DRV_LAST
+Private Function DrvCol(ByVal col As Long) As String
+    DrvCol = "$" & ColL(col) & "$7:$" & ColL(col) & "$" & DRV_LAST
+End Function
+
+' Строка блока «кто двигает» (r0 - первая строка роста или падения): в c2 j-е изменение сегмента нужного знака
+' (AGGREGATE 14 - по убыванию, 15 - по возрастанию; ошибки от строк других сегментов пропускаются), в c1 линия
+' строки сводной с этим изменением. Одно и то же изменение у нескольких линий: берётся следующая по порядку
+' строка, столько раз, сколько это значение уже показано выше в той же тройке.
+Private Sub DrvCell(ByVal sp As Collection, ByVal c1 As Long, ByVal c2 As Long, ByVal r0 As Long, ByVal j As Long, _
+                    ByVal fn As Long, ByVal sgn As String, ByVal sg As String, ByVal nmR As String, ByVal lnR As String, _
+                    ByVal vR As String)
+    Dim v As String, occ As String, i As Long
+    v = ColL(c2) & (r0 + j - 1)
+    occ = "1"
+    For i = 1 To j - 1
+        occ = occ & "+(" & ColL(c2) & (r0 + i - 1) & "=" & v & ")"
+    Next
+    SpecAdd sp, v, "=IF(" & sg & "="""","""",IFERROR(AGGREGATE(" & fn & ",6," & vR & "/((" & nmR & "=" & sg & ")*(" & _
+                   vR & sgn & "))," & j & "),""""))"
+    SpecAdd sp, ColL(c1) & (r0 + j - 1), "=IF(" & v & "="""","""",IFERROR(INDEX(" & lnR & ",AGGREGATE(15,6,(ROW(" & vR & _
+                   ")-6)/((" & nmR & "=" & sg & ")*(" & vR & "=" & v & "))," & occ & ")),""""))"
+End Sub
+
+' Скрытая сводная «сегмент - продуктовая линия» с изменением продаж в единице отчёта; подпись сегмента
+' повторяется в каждой строке (блоки ищут строки сегмента по ней), линии внутри сегмента по убыванию изменения
+' (только для глаз: блоки отбирают линии по значению). Блоки читают строки 7-DRV_LAST.
 Private Sub DriverPivot(ByVal ws As Object, ByVal col As Long, ByVal segCol As String, ByVal nm As String)
-    Dim pt As Object
+    Dim pt As Object, lastR As Long
     Set pt = NewPivot(ws, ColL(col) & "6", nm)
     pt.ManualUpdate = True
     AddRowFieldAt pt, "[Продукты].[" & segCol & "]", 1
@@ -2992,6 +3014,11 @@ Private Sub DriverPivot(ByVal ws As Object, ByVal col As Long, ByVal segCol As S
     pt.ManualUpdate = False
     ConnectPivot pt, CACHES
     TrySort pt, "[Продукты].[" & COL_LINE & "].[" & COL_LINE & "]", "Изменение ", MN("Изменение продаж (масштаб отчёта)")
+    On Error Resume Next
+    lastR = pt.TableRange1.Row + pt.TableRange1.Rows.Count - 1
+    On Error GoTo 0
+    If lastR > DRV_LAST Then Warn "Сводная «" & nm & "»: " & (lastR - 6) & " строк, блоки «кто двигает» читают " & _
+                                  (DRV_LAST - 6) & ", линии ниже не видны (увеличьте DRV_LAST)"
 End Sub
 
 ' Скрытая сводная: значения внешних параметров по убыванию продаж (первые 4 - блоки «кто двигает»)
@@ -4686,7 +4713,8 @@ Private Sub BuildChecks()
     ws.Range("B3").Value = "Считается при текущих срезах: последний месяц, сеть, ФО, регион, категория (на листах «" & SH_GEO & _
                            "» и «" & SH_SEG & "» ещё и продукт). Проверки 8-14 сверяют таблицы и скрытые сводные листов «" & _
                            SH_GEO & "»-«" & SH_LOYAL & "» с итогом рынка при выбранных окне и единице. Проверки 16-17 сверяют " & _
-                           "матрицу категории на листе «" & SH_ABC & "»."
+                           "матрицу категории на листе «" & SH_ABC & "», 18-19 - скрытые сводные блоков «кто двигает» " & _
+                           "листа «" & SH_SEG & "» с изменением продаж (все строки сводной видны блокам)."
     ws.Range("B3").Font.Color = C_INK2
 
     ' Помесячные продажи за 36 месяцев по последний месяц окна (скрытые столбцы AA:AE)
@@ -4742,6 +4770,12 @@ Private Sub BuildChecks()
              "=N(SUM('" & SH_ABC & "'!C29:E29,'" & SH_ABC & "'!C31:E31,'" & SH_ABC & "'!C33:E33))", "=N('" & SH_ABC & "'!F35)", 0.001
     CheckRow ws, 22, "ABC и XYZ: SKU девяти клеток в сумме = SKU с продажами за MAT", _
              "=N(SUM('" & SH_ABC & "'!C30:E30,'" & SH_ABC & "'!C32:E32,'" & SH_ABC & "'!C34:E34))", "=N('" & SH_ABC & "'!F36)", 0.5
+    CheckRow ws, 23, "Кто двигает, виды упаковки: изменение продаж всех строк сводной блоков в сумме = изменению продаж " & _
+             "в срезах (единица отчёта)", "=N(SUM(" & ShRef(SH_SEG, ColL(SG_DRV_PACK + 2), 7, DRV_LAST) & "))", _
+             "=N(IFERROR(" & CVK("Изменение продаж (масштаб отчёта)", ALLP_SR) & ",0))", 0.001
+    CheckRow ws, 24, "Кто двигает, внешние параметры: изменение продаж всех строк сводной блоков в сумме = изменению " & _
+             "продаж в срезах (единица отчёта)", "=N(SUM(" & ShRef(SH_SEG, ColL(SG_DRV_PRM + 2), 7, DRV_LAST) & "))", _
+             "=N(IFERROR(" & CVK("Изменение продаж (масштаб отчёта)", ALLP_SR) & ",0))", 0.001
     On Error Resume Next
     With ws.Range("E6:E" & (5 + N_CHECKS)).FormatConditions
         .Delete
