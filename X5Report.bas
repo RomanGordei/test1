@@ -1,7 +1,7 @@
 Attribute VB_Name = "X5Report"
 '==============================================================================
 '  X5 Dialog: сборщик отчёта на модели куба
-'  Версия 0.13.0, месячный куб. Листы: Master (оглавление), 001 (обзор категорий),
+'  Версия 0.13.2, месячный куб. Листы: Master (оглавление), 001 (обзор категорий),
 '  002 (сети и регионы), 003 (сегменты: вид упаковки, внешние параметры, вес),
 '  004 (производители), 005 (бренды и линии), 006 (промо), 007 (продажи по картам лояльности),
 '  008 (ABC и XYZ), 009 (резюме), «Глоссарий» и «Проверка».
@@ -47,7 +47,7 @@ Private Const CACHES_MKT As String = "srPeriod srWindow srCompare srUnit srNet s
 Private Const CACHES_PROD As String = "srMfr srBrand srLine srOrigin srCook"
 Private Const CACHES As String = "srPeriod srWindow srCompare srUnit srNet srFO srRegion srCat srMfr srBrand srLine srOrigin srCook"
 Private Const NAME_PFX As String = "отч_"                         ' имена служебных ячеек отчёта
-Private Const N_CHECKS As Long = 21
+Private Const N_CHECKS As Long = 22
 ' Порог «стабильно» для изменения доли: на экране с ±0,3 п.п. изменение окрашено, меньше - серое. Внутри 0.25,
 ' потому что 0,25 на экране уже 0,3. Строка - для формул и форматов (английская запись, не зависит от языка
 ' Excel), целое (порог * 100) - для условного форматирования, где запятая или точка зависит от языка
@@ -148,6 +148,7 @@ Private Const XL_DIR_X As Long = -4168         ' xlX: планки погрешности по гори
 Private Const XL_EB_BOTH As Long = 1           ' xlErrorBarIncludeBoth
 Private Const XL_EB_CUSTOM As Long = -4114     ' xlErrorBarTypeCustom: длины планок из ячеек
 Private Const XL_NO_CAP As Long = 2            ' xlNoCap
+Private Const XL_SCOPE_FIELDS As Long = 1      ' xlFieldsScope: правило на поле сводной, переживает её обновление
 Private Const XL_SHEET_HIDDEN As Long = 0      ' xlSheetHidden
 Private Const XL_SHEET_VISIBLE As Long = -1    ' xlSheetVisible
 Private Const XL_EDGE_LEFT As Long = 7         ' xlEdgeLeft
@@ -190,7 +191,7 @@ Private subStep As String                ' операция внутри шага сборки, попадает
 Private passLines As Collection          ' сводка модели за последние месяцы: для листа «Проверка»
 Private passNote As String               ' когда обновлена модель и что не обновилось: для листа «Проверка»
 Private ALL_SR As String, TAB_SR As String, MKT_SR As String, TREND_SR As String
-Private ALLP_SR As String, TABP_SR As String, MKTP_SR As String, TRENDP_SR As String
+Private ALLP_SR As String, MKTP_SR As String, TRENDP_SR As String
 Private PROD_SR As String                ' срезы продукта через запятую: производитель, бренд, линия, происхождение, способ
 Private F_SALES As String, F_TSALES As String, F_GROWTH As String, F_CHG As String, F_PCT As String
 Private F_PP_GOOD As String, F_PP As String, F_T_PP_GOOD As String, F_PRICE As String, F_INT As String
@@ -286,22 +287,84 @@ Fail:
     Resume Finish
 End Sub
 
-' Обновляет модель и формулы отчёта, показывает итог проверки
+' Обновляет данные без пересборки листов: модель из файлов куба так же, как сборка (по подключениям и с
+' ожиданием), сводные, все формулы и сводку модели на листе «Проверка», потом показывает итог проверок. Срезы
+' и вид листов остаются. «Данные -> Обновить всё» обновляет подключения в фоне: формулы и сводные досчитываются
+' уже после него, а сводка модели на «Проверке» остаётся от сборки
 Public Sub ОбновитьОтчёт()
-    Dim n As Long
+    Dim n As Long, calcMode As Long, ok As Boolean, failMsg As String, wsChk As Object
     If Not PickWorkbook() Then Exit Sub
     InitConsts
-    Application.StatusBar = "Обновляю модель и отчёт..."
-    wb.RefreshAll
-    Application.Calculate
-    Application.CalculateUntilAsyncQueriesDone
-    Application.StatusBar = False
     On Error Resume Next
-    wb.Worksheets(SH_MASTER).Range("B1").Value = Date
+    Set wsChk = wb.Worksheets(SH_CHK)
     On Error GoTo 0
-    n = CountOk()
-    MsgBox "Модель и отчёт обновлены. Проверки: " & n & " из " & N_CHECKS & " OK.", _
-           IIf(n = N_CHECKS, vbInformation, vbExclamation), "Отчёт X5"
+    If wsChk Is Nothing Then
+        MsgBox "В книге «" & wb.Name & "» нет собранного отчёта (листа «" & SH_CHK & "»): запустите СобратьОтчёт.", _
+               vbExclamation, "Отчёт X5"
+        Exit Sub
+    End If
+    calcMode = Application.Calculation
+    On Error GoTo Fail
+    Application.ScreenUpdating = False
+    Application.Calculation = XL_CALC_MANUAL
+    StartLog "Журнал обновления отчёта"
+    RefreshModel
+    ModelPassport
+    RefreshPivots
+    WriteLog "Считаю формулы отчёта"
+    Application.Calculation = calcMode
+    Application.CalculateFull
+    Application.CalculateUntilAsyncQueriesDone
+    WritePassport wsChk
+    ok = True
+Finish:
+    On Error Resume Next
+    Application.Calculation = calcMode
+    Application.ScreenUpdating = True
+    Application.StatusBar = False
+    If ok Then
+        wb.Worksheets(SH_MASTER).Range("B1").Value = Date
+        n = CountOk()
+        WriteLog "Готово. Проверки: " & n & " из " & N_CHECKS & " OK. Замечаний: " & warnCount & "."
+        If warnCount = 0 Then wsLog.Visible = XL_SHEET_HIDDEN
+        MsgBox "Модель и отчёт обновлены. Проверки: " & n & " из " & N_CHECKS & " OK (лист «" & SH_CHK & "»)." & _
+               IIf(warnCount > 0, vbLf & vbLf & "Замечаний: " & warnCount & ", они на листе «" & SH_LOG & "».", ""), _
+               IIf(n = N_CHECKS And warnCount = 0, vbInformation, vbExclamation), "Отчёт X5"
+    Else
+        WriteLog failMsg
+        If Not wsLog Is Nothing Then
+            wsLog.Visible = XL_SHEET_VISIBLE
+            wsLog.Activate
+        End If
+        MsgBox failMsg & vbLf & vbLf & "Подробности на листе «" & SH_LOG & "».", vbCritical, "Отчёт X5"
+    End If
+    Exit Sub
+Fail:
+    failMsg = "Обновление остановилось" & IIf(Len(subStep) > 0, " на «" & subStep & "»", "") & ": " & Err.Description
+    Resume Finish
+End Sub
+
+' Сводные отчёта перечитывают модель после её обновления: каждый кэш сводных один раз, ошибки в журнал
+Private Sub RefreshPivots()
+    Dim pc As Object, n As Long, e As String
+    Status "Обновляю сводные"
+    On Error Resume Next
+    For Each pc In wb.PivotCaches
+        Err.Clear
+        pc.Refresh
+        If Err.Number <> 0 Then
+            e = e & "; " & Err.Description
+        Else
+            n = n + 1
+        End If
+    Next
+    Err.Clear
+    On Error GoTo 0
+    If Len(e) > 0 Then
+        Warn "Не все сводные обновились (обновлено " & n & "): " & Mid$(e, 3)
+    Else
+        WriteLog "Сводные обновлены: " & n
+    End If
 End Sub
 
 ' Убирает из книги всё, что добавил сборщик: листы, срезы, меры, имена и таблицы выбора
@@ -373,7 +436,6 @@ Private Sub InitConsts()
     ' и 005, производители на 006-008). Срез, которого нет в модели, SRL пропускает
     PROD_SR = "srMfr,srBrand,srLine,srOrigin,srCook"
     ALLP_SR = ALL_SR & "," & PROD_SR
-    TABP_SR = TAB_SR & "," & PROD_SR
     MKTP_SR = MKT_SR & "," & PROD_SR
     TRENDP_SR = TREND_SR & "," & PROD_SR
     ' форматы ячеек (английские коды для Range.NumberFormat): знак и цвет вместо стрелок
@@ -469,7 +531,7 @@ Private Sub CheckModel()
     WriteLog "Модель на месте: поля для срезов и сводных найдены"
 End Sub
 
-Private Sub StartLog()
+Private Sub StartLog(Optional ByVal title As String = "Журнал сборки отчёта")
     Set wsLog = Nothing
     On Error Resume Next
     Set wsLog = wb.Worksheets(SH_LOG)
@@ -483,7 +545,7 @@ Private Sub StartLog()
     wsLog.Cells.Clear
     wsLog.Columns(1).ColumnWidth = 10
     wsLog.Columns(2).ColumnWidth = 150
-    wsLog.Range("A1").Value = "Журнал сборки отчёта"
+    wsLog.Range("A1").Value = title
     wsLog.Range("A1").Font.Bold = True
     logRow = 2
     WriteLog "Книга: " & wb.Name
@@ -1220,7 +1282,7 @@ Private Sub RefreshModel()
     ElseIf Len(fails) > 0 Then
         passNote = passNote & ", не обновились: " & Replace(Mid$(fails, 2), vbLf, "; ")
         If MsgBox("Не все таблицы модели обновились:" & fails & vbLf & vbLf & _
-                  "Собрать отчёт на старых данных этих таблиц?", vbYesNo + vbExclamation + vbDefaultButton2, _
+                  "Продолжить на старых данных этих таблиц?", vbYesNo + vbExclamation + vbDefaultButton2, _
                   "Сборка отчёта") <> vbYes Then
             Err.Raise vbObjectError + 610, , "модель не обновилась, прошлый отчёт не тронут. " & _
                       Replace(Mid$(fails, 2), vbLf, "; ")
@@ -2234,7 +2296,7 @@ Private Sub BuildCatTable(ByVal ws As Object)
     ws.Rows(t + 2).RowHeight = 30
     SectionTitle ws, "B" & t, "Категории: продажи, доли и цены за период"
     With ws.Range("B" & (t + 1))
-        .Value = "Вся ПБП в выбранных сетях и регионах. Срез «Категория» на таблицу не действует. Порядок по продажам за период."
+        .Value = "Вся ПБП в выбранных сетях и регионах. Срезы категории и продукта на таблицу не действуют. Порядок по продажам за период."
         .Font.Size = 9
         .Font.Color = C_MUTED
     End With
@@ -2251,19 +2313,20 @@ Private Sub BuildCatTable(ByVal ws As Object)
         r = 48 + k
         ws.Cells(r, 43).Formula = "=IF(" & k & "<=$AR$47,CUBERANKEDMEMBER(""" & CN & """,$AQ$47," & k & "),"""")"
         ws.Cells(r, 44).Formula = "=IF(AQ" & r & "="""","""",IFERROR(" & _
-                                  CVK("Продажи", TABP_SR, ",""[Продукты].[Категория].&[""&AQ" & r & "&""]""") & ",0))"
+                                  CVK("Продажи", TAB_SR, ",""[Продукты].[Категория].&[""&AQ" & r & "&""]""") & ",0))"
         ws.Cells(r, 45).Formula = "=IF(AR" & r & "="""","""",COUNTIF($AR$49:$AR$" & hl & ","">""&AR" & r & _
                                   ")+COUNTIF($AR$49:AR" & r & ",AR" & r & "))"
         ws.Cells(t + 3 + k, 2).Formula = "=IFERROR(INDEX($AQ$49:$AQ$" & hl & ",MATCH(" & k & ",$AS$49:$AS$" & hl & _
                                          ",0)),"""")"
     Next
 
-    ' Строка t + 3: вся ПБП; ниже категории по месту
+    ' Строка t + 3: вся ПБП; ниже категории по месту. Без срезов продукта: доля в ПБП считается от всей ПБП, и при
+    ' выборе в панели «Продукт» строки и итог показывали бы только выбранное, а доли в сумме меньше 100%
     ws.Cells(t + 3, 2).Value = "Вся ПБП"
     For r = t + 3 To last
         If r = t + 3 Then mem = "" Else mem = ",""[Продукты].[Категория].&[""&$B" & r & "&""]"""
         For i = 0 To UBound(cols)
-            f = CVK(CStr(cols(i)(1)), TABP_SR, mem)
+            f = CVK(CStr(cols(i)(1)), TAB_SR, mem)
             If cols(i)(3) Then f = f & "/отч_масштаб"
             f = "IFERROR(" & f & ","""")"
             If r > t + 3 Then f = "IF($B" & r & "="""",""""," & f & ")"
@@ -2420,7 +2483,7 @@ End Sub
 ' Члены матрицы ABC/XYZ для CUBEVALUE: пустой класс - без фильтра по этой оси
 ' Сводная SKU листа ABC и XYZ: плоский список по убыванию продаж за MAT, сужается срезами продукта
 Private Sub AbcPivot(ByVal ws As Object)
-    Dim pt As Object, hr As Long, a As Long, fc As Long, flds As Variant, f As Variant
+    Dim pt As Object, hr As Long, a As Long, fc As Long, flds As Variant, f As Variant, last As Long
     hr = 43: a = 44
     SectionTitle ws, "B41", "=""SKU: классы ABC и XYZ, продажи за MAT в ""&отч_ед_подп"
     NoteText ws, "B42", "Сводная. Порядок по продажам за MAT. Классы, доля и накопленная доля по всей выбранной категории, " & _
@@ -2470,26 +2533,41 @@ Private Sub AbcPivot(ByVal ws As Object)
     End With
     ws.Rows(hr).RowHeight = 42
     ws.Cells(hr, fc).Font.Color = RGB(255, 255, 255)
-    ws.Range(ws.Cells(a, 3), ws.Cells(a + 4999, 4)).HorizontalAlignment = XL_CENTER
-    OwnWash ws, ws.Range(ws.Cells(a, 2), ws.Cells(a + 4999, fc - 1)), "=$" & ColL(fc) & a & "=1"
-    RowLines ws, a, a + 4999, fc - 1
-    ShareBars ws.Range("F" & a & ":F" & (a + 4999))
+    ' оформление на 5000 строк, а если SKU больше - до конца сводной и ещё на 1000 строк: новые SKU следующих
+    ' месяцев при ОбновитьОтчёт без пересборки тоже попадут в оформление
+    last = a + 4999
+    If pt.TableRange1.Row + pt.TableRange1.Rows.Count + 999 > last Then last = pt.TableRange1.Row + pt.TableRange1.Rows.Count + 999
+    ws.Range(ws.Cells(a, 3), ws.Cells(last, 4)).HorizontalAlignment = XL_CENTER
+    OwnWash ws, ws.Range(ws.Cells(a, 2), ws.Cells(last, fc - 1)), "=$" & ColL(fc) & a & "=1"
+    RowLines ws, a, last, fc - 1
+    ShareBars ws.Range("F" & a & ":F" & last)
     ' класс ABC цветом: A зелёный, B жёлтый, C серый (XYZ без цвета)
-    AbcTint ws, ws.Range(ws.Cells(a, 3), ws.Cells(a + 4999, 3)), "A", RGB(198, 239, 206), RGB(0, 97, 0)
-    AbcTint ws, ws.Range(ws.Cells(a, 3), ws.Cells(a + 4999, 3)), "B", RGB(255, 235, 156), RGB(156, 101, 0)
-    AbcTint ws, ws.Range(ws.Cells(a, 3), ws.Cells(a + 4999, 3)), "C", RGB(242, 242, 242), RGB(89, 89, 89)
+    AbcTint ws, pt, "A", RGB(198, 239, 206), RGB(0, 97, 0)
+    AbcTint ws, pt, "B", RGB(255, 235, 156), RGB(156, 101, 0)
+    AbcTint ws, pt, "C", RGB(242, 242, 242), RGB(89, 89, 89)
 End Sub
 
-' Цвет класса ABC: правило по значению ячейки (буква), первым и без остановки, поэтому у SKU Маревен ячейка класса
-' в цвете класса, а остальная строка в подсветке Маревен
-Private Sub AbcTint(ByVal ws As Object, ByVal rng As Object, ByVal letter As String, ByVal fill As Long, ByVal ink As Long)
+' Цвет класса ABC: правило самой сводной на поле «ABC» по строкам SKU (ScopeType = поле), а не на диапазоне листа:
+' правило на диапазоне Excel при обновлении сводной вырезает из её ячеек, и цвета пропадали со сменой среза.
+' По значению ячейки (буква), первым и без остановки: у SKU Маревен ячейка класса в цвете класса
+Private Sub AbcTint(ByVal ws As Object, ByVal pt As Object, ByVal letter As String, ByVal fill As Long, ByVal ink As Long)
+    Dim f As Object, cel As Object, fc As Object
     On Error Resume Next
-    With rng.FormatConditions.Add(XL_CELL_VALUE, XL_EQUAL, "=""" & letter & """")
-        .Interior.Color = fill
-        .Font.Color = ink
-        .StopIfTrue = False
-        .SetFirstPriority
-    End With
+    For Each f In pt.DataFields
+        If Trim$(f.Caption) = "ABC" Then Set cel = f.DataRange.Cells(1, 1)
+    Next
+    If cel Is Nothing Then
+        Warn "Цвет класса " & letter & " на листе «" & ws.Name & "» не задан: в сводной нет строк SKU или поля «ABC»"
+        On Error GoTo 0
+        Exit Sub
+    End If
+    Err.Clear
+    Set fc = cel.FormatConditions.Add(XL_CELL_VALUE, XL_EQUAL, "=""" & letter & """")
+    fc.Interior.Color = fill
+    fc.Font.Color = ink
+    fc.StopIfTrue = False
+    fc.ScopeType = XL_SCOPE_FIELDS
+    fc.SetFirstPriority
     If Err.Number <> 0 Then Warn "Цвет класса " & letter & " на листе «" & ws.Name & "»: " & Err.Description
     On Error GoTo 0
 End Sub
@@ -3029,7 +3107,8 @@ Private Function SpecSeg() As Collection
 
     SpecAdd sp, "B67", "=""Вид упаковки, внешние параметры и вес: продажи в ""&отч_ед_подп&"", доли, вклад в прирост и цены"""
     SpecAdd sp, "B68", "Сводная: плюс раскрывает внешние параметры (консистенция бульонов, вид лапши), вес, продуктовые " & _
-                       "линии и SKU. Порядок по продажам. Доля Маревен: в продажах строки. " & _
+                       "линии и SKU. Порядок по продажам. Доля в категории и вклад - от всей категории: если в панели " & _
+                       "«Продукт» выбрано что-то кроме категории, в «Итого» меньше 100%. Доля Маревен: в продажах строки. " & _
                        "Индекс цены в формате: 100 - цена за шт как у остальных того же вида упаковки, параметров и веса."
     DriverSpec sp
     Set SpecSeg = sp
@@ -3605,18 +3684,19 @@ End Function
 ' Столбцы от SM_COL+26: позиция в сводной, бренд, доля сейчас и в периоде сравнения (от итогов категории в строке 3),
 ' изменение в п.п., признак Маревен, высота строки графика (12 у первого места), класс изменения по порогу
 ' «стабильно», X линий по классам (точка в доле сравнения, планка погрешности до доли сейчас), длины планок вправо
-' и влево, X точек сейчас (другие и Маревен), X названий (0), X подписей справа по классам (самая большая доля
-' графика, в строке 4 над первым из этих столбцов) и текст «доля, изменение п.п.». В чужом ряду NA: точки нет
+' и влево, X точек сейчас (другие и Маревен; в чужом ряду NA, точки нет). Дальше ряды подписей без NA: строка,
+' X названий (0), X подписей справа (самая большая доля графика, она в строке 4), тексты названий (другие и
+' Маревен), текст «доля, изменение п.п.» и он же по классам (рост, падение, прочие)
 Private Sub DumbSpec(ByVal sp As Collection)
     Dim c0 As Long, i As Long, hd As Variant, cls As Variant, P As String, T1 As String, T0 As String, nm As String
-    Dim nw As String, cm As String, dl As String, fl As String, kl As String, mx As String, c As String
+    Dim nw As String, cm As String, dl As String, fl As String, kl As String, mx As String, c As String, tx As String
     c0 = SM_COL + 26
     T1 = "$" & ColL(GC_TOT) & "$3": T0 = "$" & ColL(GC_TOT + 1) & "$3"
     hd = Array("Место", "Бренд", "Доля сейчас", "Доля в сравнении", "Изм. доли, п.п.", "Маревен", "Строка графика", _
                "Класс", "Линия: рост", "Линия: падение", "Линия: стабильно", "Линия: вправо", "Линия: влево", _
-               "Сейчас: другие", "Сейчас: Маревен", "Название: другие", "Название: Маревен", "Подпись: рост", _
-               "Подпись: падение", "Подпись: прочие", "Подпись")
-    For i = 0 To 20
+               "Сейчас: другие", "Сейчас: Маревен", "Строка подписей", "Название: X", "Подпись: X", _
+               "Название: другие", "Название: Маревен", "Подпись", "Подпись: рост", "Подпись: падение", "Подпись: прочие")
+    For i = 0 To 23
         SpecAdd sp, ColL(c0 + i) & "5", CStr(hd(i))
     Next
     P = "$" & ColL(c0) & "6": nm = "$" & ColL(c0 + 1) & "6": nw = "$" & ColL(c0 + 2) & "6"
@@ -3644,19 +3724,26 @@ Private Sub DumbSpec(ByVal sp As Collection)
     SpecAdd sp, ColL(c0 + 12) & "6:" & ColL(c0 + 12) & "17", "=IF(ISNUMBER(" & dl & "),MAX(0," & cm & "-" & nw & "),0)"
     SpecAdd sp, ColL(c0 + 13) & "6:" & ColL(c0 + 13) & "17", "=IF(AND(ISNUMBER(" & nw & "),NOT(" & fl & "))," & nw & ",NA())"
     SpecAdd sp, ColL(c0 + 14) & "6:" & ColL(c0 + 14) & "17", "=IF(AND(ISNUMBER(" & nw & ")," & fl & ")," & nw & ",NA())"
-    SpecAdd sp, ColL(c0 + 15) & "6:" & ColL(c0 + 15) & "17", "=IF(AND(" & nm & "<>"""",NOT(" & fl & ")),0,NA())"
-    SpecAdd sp, ColL(c0 + 16) & "6:" & ColL(c0 + 16) & "17", "=IF(AND(" & nm & "<>""""," & fl & "),0,NA())"
-    ' подписи справа выровнены по самой большой доле графика (сейчас или в сравнении)
+    ' Ряды подписей: точки во всех 12 строках, без NA, а видимость задаёт текст (пусто - подписи не видно).
+    ' У точки, которая на время среза становится NA, Excel теряет подпись из ячеек, и её приходилось сбрасывать
+    SpecAdd sp, ColL(c0 + 15) & "6:" & ColL(c0 + 15) & "17", "=18-ROW()"
+    SpecAdd sp, ColL(c0 + 16) & "6:" & ColL(c0 + 16) & "17", "=0"
+    ' подписи справа выровнены по самой большой доле графика (сейчас или в сравнении); без данных - в нуле
     c = "$" & ColL(c0 + 2) & "$6:$" & ColL(c0 + 3) & "$17"
     SpecAdd sp, ColL(c0 + 17) & "4", "=IF(COUNT(" & c & ")=0,NA(),AGGREGATE(4,6," & c & "))"
-    SpecAdd sp, ColL(c0 + 17) & "6:" & ColL(c0 + 17) & "17", "=IF(" & kl & "=""рост""," & mx & ",NA())"
-    SpecAdd sp, ColL(c0 + 18) & "6:" & ColL(c0 + 18) & "17", "=IF(" & kl & "=""падение""," & mx & ",NA())"
-    SpecAdd sp, ColL(c0 + 19) & "6:" & ColL(c0 + 19) & "17", "=IF(AND(ISNUMBER(" & nw & ")," & kl & "<>""рост""," & kl & _
-                                                             "<>""падение"")," & mx & ",NA())"
+    SpecAdd sp, ColL(c0 + 17) & "6:" & ColL(c0 + 17) & "17", "=IF(ISNUMBER(" & mx & ")," & mx & ",0)"
+    SpecAdd sp, ColL(c0 + 18) & "6:" & ColL(c0 + 18) & "17", "=IF(AND(" & nm & "<>"""",NOT(" & fl & "))," & nm & ","""")"
+    SpecAdd sp, ColL(c0 + 19) & "6:" & ColL(c0 + 19) & "17", "=IF(AND(" & nm & "<>""""," & fl & ")," & nm & ","""")"
     ' текст «12,3%, +0,4 п.п.»: знак только у изменения, которое видно после округления до 0,1
     SpecAdd sp, ColL(c0 + 20) & "6:" & ColL(c0 + 20) & "17", "=IF(ISNUMBER(" & nw & "),FIXED(" & nw & "*100,1)&""%""&IF(ISNUMBER(" & _
                                                              dl & "),"", ""&IF(" & dl & ">=0.05,""+"",IF(" & dl & _
                                                              "<=-0.05,""-"",""""))&FIXED(ABS(" & dl & "),1)&"" п.п."",""""),"""")"
+    ' тот же текст по классам: у каждого из трёх рядов подписей справа свой цвет
+    tx = "$" & ColL(c0 + 20) & "6"
+    SpecAdd sp, ColL(c0 + 21) & "6:" & ColL(c0 + 21) & "17", "=IF(" & kl & "=""рост""," & tx & ","""")"
+    SpecAdd sp, ColL(c0 + 22) & "6:" & ColL(c0 + 22) & "17", "=IF(" & kl & "=""падение""," & tx & ","""")"
+    SpecAdd sp, ColL(c0 + 23) & "6:" & ColL(c0 + 23) & "17", "=IF(OR(" & kl & "=""рост""," & kl & "=""падение"")," & _
+                                                             """""," & tx & ")"
 End Sub
 
 ' Плитки листов 004 и 005: доли крупнейших по продажам за окно (4 или 5) и изменение к сравнению
@@ -3747,9 +3834,10 @@ End Sub
 ' Слева названия (точки в 0, подписи слева), справа «доля, изменение п.п.» в цвете линии. Подписи из ячеек
 ' (Excel 2013 и новее). Ось Y скрыта: строки 12 (первое место) - 1, тонкие линии между строками
 Private Sub BrandDumbbell(ByVal ws As Object, ByVal ch As Object)
-    Dim c0 As Long, i As Long, s As Object, y As Object, nm As Variant, clr As Variant, w As Double
+    Dim c0 As Long, i As Long, s As Object, y As Object, yl As Object, nm As Variant, clr As Variant, w As Double
     c0 = SM_COL + 26
     Set y = ws.Range(ws.Cells(6, c0 + 6), ws.Cells(17, c0 + 6))
+    Set yl = ws.Range(ws.Cells(6, c0 + 15), ws.Cells(17, c0 + 15))
     On Error Resume Next
     ch.ChartType = XL_XY_SCATTER
     Err.Clear
@@ -3766,18 +3854,20 @@ Private Sub BrandDumbbell(ByVal ws As Object, ByVal ch As Object)
     DotStyle s, C_INK2, RGB(255, 255, 255), 8
     Set s = DumbSeries(ch, "Доля сейчас: бренды Маревен", ws.Range(ws.Cells(6, c0 + 14), ws.Cells(17, c0 + 14)), y)
     DotStyle s, C_ACCENT, RGB(255, 255, 255), 8
+    ' ряды подписей: точки во всех 12 строках без NA (иначе Excel теряет подписи из ячеек при смене среза),
+    ' лишние подписи пустые: у каждого ряда свой столбец текста
     For i = 0 To 1
         Set s = DumbSeries(ch, IIf(i = 0, "Названия", "Названия: бренды Маревен"), _
-                           ws.Range(ws.Cells(6, c0 + 15 + i), ws.Cells(17, c0 + 15 + i)), y)
+                           ws.Range(ws.Cells(6, c0 + 16), ws.Cells(17, c0 + 16)), yl)
         s.MarkerStyle = XL_MARKER_NONE
-        CellLabels ws, s, c0 + 1, XL_LABEL_LEFT, IIf(i = 0, C_INK, C_ACCENT), (i = 1)
+        CellLabels ws, s, c0 + 18 + i, XL_LABEL_LEFT, IIf(i = 0, C_INK, C_ACCENT), (i = 1)
     Next
     clr = Array(C_GOOD, C_BAD, C_INK2)
     For i = 0 To 2
         Set s = DumbSeries(ch, "Подписи: " & LCase$(CStr(nm(i))), _
-                           ws.Range(ws.Cells(6, c0 + 17 + i), ws.Cells(17, c0 + 17 + i)), y)
+                           ws.Range(ws.Cells(6, c0 + 17), ws.Cells(17, c0 + 17)), yl)
         s.MarkerStyle = XL_MARKER_NONE
-        CellLabels ws, s, c0 + 20, XL_LABEL_RIGHT, CLng(clr(i)), False
+        CellLabels ws, s, c0 + 21 + i, XL_LABEL_RIGHT, CLng(clr(i)), False
     Next
     With ch.Axes(XL_VALUE)
         .MinimumScale = 0.5
@@ -4783,7 +4873,8 @@ Private Sub BuildGlossary()
         "Срезы продукта (категория, производитель, бренд, продуктовая линия, происхождение и способ приготовления) " & _
         "действуют на всех листах. Плитки и графики листов «" & SH_MFR & "» и «" & SH_BRD & "», графики производителей на «" & _
         SH_PROMO & "» и «" & SH_LOYAL & "», классы на «" & SH_ABC & "» и график выигравших и проигравших долю на «" & _
-        SH_SUM & "» всегда считают всю выбранную категорию, остальное считает выбранное.", _
+        SH_SUM & "» всегда считают всю выбранную категорию, таблица категорий на «" & SH_CAT & "» - всю ПБП (срезы " & _
+        "категории и продукта на неё не действуют), остальное считает выбранное.", _
         "В сводных листов «" & SH_MFR & "»-«" & SH_LOYAL & "» доли и вклад в прирост считаются от строки «Итого», то есть " & _
         "от всего выбранного в срезах; вклады всех строк в сумме дают прирост итога.", _
         "Дистрибуция. ND: доля магазинов X5 с продажами SKU среди магазинов, где продаются товары группы. WD: взвешенная дистрибуция X5 (TOTAL_ВзвДистр), по сетям и регионам взвешена продажами группы. ND и WD точно считаются только у SKU: у бренда, линии и производителя - TDP (сумма ND его SKU) и TDP взвешенный (сумма WD), магазин с тремя SKU бренда засчитался бы трижды, уникальных магазинов бренда в данных X5 нет. За период - среднее по месяцам. Магазины X5: магазины с товарами группы из итогов X5, фильтры продукта на них не действуют.", _
@@ -4892,7 +4983,9 @@ Private Function GlossUse() As Collection
           "и магазины от единицы не зависят."
     u.Add "Панель «Продукт» справа: категория, производитель, бренд, продуктовая линия, происхождение и способ " & _
           "приготовления (два последних нужны для лапши и азии). Выбор действует на всех листах. Плитки и графики «" & _
-          SH_MFR & "» и «" & SH_BRD & "» всегда показывают всю категорию, чтобы было видно место выбранного среди всех."
+          SH_MFR & "» и «" & SH_BRD & "» всегда показывают всю категорию, чтобы было видно место выбранного среди всех, " & _
+          "а таблица категорий на «" & SH_CAT & "» - всю ПБП. Что выбрано, написано в шапке листа в строке «ПРОДУКТ»: " & _
+          "без выбора там «все производители, бренды и линии»."
     u.Add "Доля и п.п. Доля - часть продаж в %. Изменение доли пишем в п.п. (процентных пунктах): было 20%, стало " & _
           "21,5% - это +1,5 п.п. Прирост в % - другое: он показывает, насколько выросли сами продажи."
     u.Add "Стабильно. Изменение доли меньше 0,3 п.п. в любую сторону (на экране от -0,2 до +0,2) - это шум: оно серое, " & _
@@ -4907,8 +5000,11 @@ Private Function GlossUse() As Collection
           "упаковки, параметры и вес."
     u.Add "Гантели на «" & SH_BRD & "»: 12 крупнейших брендов сверху вниз. Пустая точка - доля в периоде сравнения, " & _
           "полная - доля сейчас, линия между ними показывает, куда сдвинулась доля. Справа доля сейчас и изменение в п.п."
-    u.Add "Сводные внизу листов: плюс раскрывает следующий уровень (производитель, бренд, линия, SKU). Доли и вклады " & _
-          "в них считаются от строки «Итого», то есть от всего выбранного в срезах."
+    u.Add "Сводные внизу листов: плюс раскрывает следующий уровень (производитель, бренд, линия, SKU). На «" & SH_MFR & _
+          "»-«" & SH_LOYAL & "» доли и вклады считаются от строки «Итого», то есть от всего выбранного в срезах. На «" & _
+          SH_SEG & "» доля в категории и вклад - от всей категории: если в панели «Продукт» выбрано что-то кроме " & _
+          "категории, в «Итого» меньше 100%. На «" & SH_ABC & "» доля и классы - от всей категории, срезы продукта " & _
+          "только сужают список SKU."
     u.Add "Пусто или «-»: у строки нет продаж в периоде или в периоде сравнения, сравнивать не с чем."
     u.Add "Лист «" & SH_CHK & "» сверяет расчёты отчёта между собой. Если там есть «РАСХОЖДЕНИЕ», не опирайтесь на " & _
           "цифры и напишите аналитику."
@@ -5018,7 +5114,8 @@ Private Sub BuildChecks()
                            "матрицу категории на листе «" & SH_ABC & "», 18-19 - скрытые сводные блоков «кто двигает» " & _
                            "листа «" & SH_SEG & "» с изменением продаж (все строки сводной видны блокам). Проверка 20: " & _
                            "SKU считаются одинаково на «" & SH_CAT & "» и в ABC. Проверка 21: индекс цены Маревен в " & _
-                           "сводной листа «" & SH_MFR & "» = расчёт из продаж в руб и шт при всех срезах."
+                           "сводной листа «" & SH_MFR & "» = расчёт из продаж в руб и шт при всех срезах. Проверка 22: " & _
+                           "доли категорий в таблице листа «" & SH_CAT & "» (вся ПБП) в сумме 100%."
     ws.Range("B3").Font.Color = C_INK2
 
     ' Помесячные продажи за 36 месяцев по последний месяц окна (скрытые столбцы AA:AE)
@@ -5095,6 +5192,10 @@ Private Sub BuildChecks()
              "=N(IFERROR((" & CVK("Продажи Маревен", sl, rub) & "/" & CVK("Продажи Маревен", sl, sht) & ")/((" & _
              CVK("Продажи", sl, rub) & "-" & CVK("Продажи Маревен", sl, rub) & ")/(" & CVK("Продажи", sl, sht) & "-" & _
              CVK("Продажи Маревен", sl, sht) & "))*100,0))", 0.001
+    ' доли категорий в таблице листа 001: таблица считает всю ПБП без срезов категории и продукта, доли в сумме 100%.
+    ' Меньше - в таблице видны не все категории или в модели есть продажи без категории
+    CheckRow ws, 27, "Доли категорий в таблице листа «" & SH_CAT & "» в сумме = 100% (вся ПБП, срезы продукта на " & _
+             "таблицу не действуют)", "=N(SUM(" & ShRef(SH_CAT, "E", CAT_TOP + 4, CAT_TOP + 3 + N_CAT_ROWS) & "))", "=1", 0.0005
     On Error Resume Next
     With ws.Range("E6:E" & (5 + N_CHECKS)).FormatConditions
         .Delete
@@ -5123,9 +5224,21 @@ Private Sub BuildChecks()
                  "совпадают с плиткой на листе «" & SH_CAT & "»."
         .Font.Color = C_INK2
     End With
-    ' сводка модели на момент сборки, в счёт проверок не идёт: те же цифры, что в блоке [monthly] build_report.txt
+    WritePassport ws
+    ws.Columns("AA:AE").Hidden = True
+    On Error Resume Next
+    ws.Range("A1").Select
+    On Error GoTo 0
+    WriteLog "Лист «" & SH_CHK & "» построен"
+End Sub
+
+' Сводка модели под проверками, в счёт проверок не идёт: те же цифры, что в блоке [monthly] build_report.txt.
+' Пишут сборка и ОбновитьОтчёт; строки прошлой сводки стираются
+Private Sub WritePassport(ByVal ws As Object)
+    Dim i As Long
+    ws.Range("B" & (13 + N_CHECKS) & ":B" & (23 + N_CHECKS)).ClearContents
     With ws.Range("B" & (13 + N_CHECKS))
-        .Value = "Данные в модели на момент сборки" & IIf(Len(passNote) > 0, " (" & passNote & ")", "") & _
+        .Value = "Данные в модели" & IIf(Len(passNote) > 0, " (" & passNote & ")", "") & _
                  ": последние месяцы, PLU / с магазинами / с WD, итогов категории / с магазинами. " & _
                  "Те же цифры должны быть в блоке [monthly] build_report.txt."
         .Font.Color = C_INK2
@@ -5133,11 +5246,6 @@ Private Sub BuildChecks()
     For i = 1 To passLines.Count
         ws.Range("B" & (13 + N_CHECKS + i)).Value = "'" & passLines(i)
     Next
-    ws.Columns("AA:AE").Hidden = True
-    On Error Resume Next
-    ws.Range("A1").Select
-    On Error GoTo 0
-    WriteLog "Лист «" & SH_CHK & "» построен"
 End Sub
 
 Private Sub CheckRow(ByVal ws As Object, ByVal r As Long, ByVal label As String, ByVal f1 As String, _
@@ -5267,13 +5375,16 @@ Private Sub BuildMaster()
                 "Если снять выбор в срезе «Период», показатели считаются за все месяцы, выбранные в срезе «Последний месяц».", _
                 "Единица: руб, кг или шт. Продажи показаны в млн руб, тоннах или млн шт, цены всегда в рублях.", _
                 "Маревен выделена цветом и стоит на своём месте в рейтингах.", _
-                "Панель «Продукт» справа: категория, производитель, бренд и продуктовая линия. Выбор действует на всех " & _
-                "листах; плитки и графики листов «" & SH_MFR & "» и «" & SH_BRD & "» всегда считают всю выбранную категорию.", _
+                "Панель «Продукт» справа: категория, производитель, бренд, продуктовая линия, происхождение и способ " & _
+                "приготовления. Выбор действует на всех " & _
+                "листах; плитки и графики листов «" & SH_MFR & "» и «" & SH_BRD & "» всегда считают всю выбранную категорию, " & _
+                "таблица категорий на «" & SH_CAT & "» - всю ПБП. Что выбрано, написано в шапке листа в строке «ПРОДУКТ».", _
                 "Сводные на листах «" & SH_SEG & "»-«" & SH_LOYAL & "» раскрываются кнопками + и -: на «" & SH_SEG & _
                 "» вид упаковки -> внешние параметры -> интервал веса -> линия -> SKU, на «" & SH_MFR & "», «" & _
                 SH_PROMO & "» и «" & SH_LOYAL & "» производитель -> бренд -> линия -> SKU, на «" & SH_BRD & _
                 "» бренд -> линия -> SKU.", _
-                "Обновление данных: Данные -> Обновить всё (или макрос ОбновитьОтчёт), затем лист «" & SH_CHK & "».", _
+                "Обновление данных: макрос ОбновитьОтчёт (модель, сводные, формулы и сводка модели, с ожиданием), " & _
+                "затем лист «" & SH_CHK & "». «Данные -> Обновить всё» обновляет в фоне: цифры досчитываются после.", _
                 "Как считается каждый показатель: лист «" & SH_GLOS & "».")
     For i = 0 To UBound(how)
         r = r + 1
